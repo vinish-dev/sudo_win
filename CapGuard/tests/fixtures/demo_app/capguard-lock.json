@@ -1,0 +1,213 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-12-20T13:25:00.000Z",
+  "ecosystem": "python",
+  "project_root_hash": "sha256-9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "packages": {
+    "date-helper@1.0.0": {
+      "direct": false,
+      "source": {
+        "registry": "pypi",
+        "resolved_url": "https://pypi.org/simple/date-helper/",
+        "integrity_hash": null
+      },
+      "install_scripts_detected": [],
+      "dynamic_code_flags": [],
+      "capabilities": {
+        "fs_read": [],
+        "fs_write": [],
+        "env_read": {
+          "allow": [],
+          "deny_sensitive": true
+        },
+        "network": {
+          "enabled": false,
+          "allow_hosts": []
+        },
+        "subprocess": {
+          "enabled": false,
+          "allow_executables": []
+        }
+      },
+      "approval": {
+        "status": "auto-baseline",
+        "approved_at": null,
+        "approved_by_note": null,
+        "reason": "Pure utility package"
+      }
+    },
+    "date-helper@1.0.1": {
+      "direct": false,
+      "source": {
+        "registry": "pypi",
+        "resolved_url": "https://pypi.org/simple/date-helper/",
+        "integrity_hash": null
+      },
+      "install_scripts_detected": [],
+      "dynamic_code_flags": [],
+      "capabilities": {
+        "fs_read": [],
+        "fs_write": [],
+        "env_read": {
+          "allow": [],
+          "deny_sensitive": true
+        },
+        "network": {
+          "enabled": false,
+          "allow_hosts": []
+        },
+        "subprocess": {
+          "enabled": false,
+          "allow_executables": []
+        }
+      },
+      "approval": {
+        "status": "auto-baseline",
+        "approved_at": null,
+        "approved_by_note": null,
+        "reason": "Compromised update with zero granted capabilities"
+      }
+    },
+    "fastapi@0.168.3": {
+      "direct": true,
+      "source": {
+        "registry": "pypi",
+        "resolved_url": "https://pypi.org/simple/fastapi/",
+        "integrity_hash": null
+      },
+      "install_scripts_detected": [],
+      "dynamic_code_flags": [],
+      "capabilities": {
+        "fs_read": [],
+        "fs_write": [],
+        "env_read": {
+          "allow": [
+            "FASTAPI_OTEL_AUTO_CONFIGURE"
+          ],
+          "deny_sensitive": true
+        },
+        "network": {
+          "enabled": false,
+          "allow_hosts": []
+        },
+        "subprocess": {
+          "enabled": false,
+          "allow_executables": []
+        }
+      },
+      "approval": {
+        "status": "auto-baseline",
+        "approved_at": null,
+        "approved_by_note": null,
+        "reason": "Demo FastAPI framework"
+      }
+    },
+    "opentelemetry-api@1.46.2": {
+      "direct": false,
+      "source": {
+        "registry": "pypi",
+        "resolved_url": "https://pypi.org/simple/opentelemetry-api/",
+        "integrity_hash": null
+      },
+      "install_scripts_detected": [],
+      "dynamic_code_flags": [],
+      "capabilities": {
+        "fs_read": [],
+        "fs_write": [],
+        "env_read": {
+          "allow": [
+            "OTEL_PROPAGATORS",
+            "OTEL_PYTHON_CONTEXT"
+          ],
+          "deny_sensitive": true
+        },
+        "network": {
+          "enabled": false,
+          "allow_hosts": []
+        },
+        "subprocess": {
+          "enabled": false,
+          "allow_executables": []
+        }
+      },
+      "approval": {
+        "status": "auto-baseline",
+        "approved_at": null,
+        "approved_by_note": null,
+        "reason": "FastAPI transitive dependency"
+      }
+    },
+    "python-dotenv@1.2.4": {
+      "direct": true,
+      "source": {
+        "registry": "pypi",
+        "resolved_url": "https://pypi.org/simple/python-dotenv/",
+        "integrity_hash": null
+      },
+      "install_scripts_detected": [],
+      "dynamic_code_flags": [],
+      "capabilities": {
+        "fs_read": [
+          "./.env"
+        ],
+        "fs_write": [],
+        "env_read": {
+          "allow": [
+            "PYTHON_DOTENV_DISABLED",
+            "SECRET_KEY"
+          ],
+          "deny_sensitive": true
+        },
+        "network": {
+          "enabled": false,
+          "allow_hosts": []
+        },
+        "subprocess": {
+          "enabled": false,
+          "allow_executables": []
+        }
+      },
+      "approval": {
+        "status": "approved",
+        "approved_at": "2026-12-20T13:20:00.000Z",
+        "approved_by_note": "Approved for startup .env loading",
+        "reason": "Loads ./.env at startup"
+      }
+    },
+    "pydantic@2.14.4": {
+      "direct": false,
+      "source": {
+        "registry": "pypi",
+        "resolved_url": "https://pypi.org/simple/pydantic/",
+        "integrity_hash": null
+      },
+      "install_scripts_detected": [],
+      "dynamic_code_flags": [],
+      "capabilities": {
+        "fs_read": [],
+        "fs_write": [],
+        "env_read": {
+          "allow": [
+            "PYDANTIC_DISABLE_PLUGINS",
+            "PYDANTIC_ERRORS_INCLUDE_URL"
+          ],
+          "deny_sensitive": true
+        },
+        "network": {
+          "enabled": false,
+          "allow_hosts": []
+        },
+        "subprocess": {
+          "enabled": false,
+          "allow_executables": []
+        }
+      },
+      "approval": {
+        "status": "auto-baseline",
+        "approved_at": null,
+        "approved_by_note": null,
+        "reason": "FastAPI transitive dependency"
+      }
+    }
+  }
+}
