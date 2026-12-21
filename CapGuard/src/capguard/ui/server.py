@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
@@ -29,8 +30,23 @@ def create_app(
 ) -> FastAPI:
     """Create the hardened FastAPI app bound to loopback."""
     token = session_token or generate_session_token()
-    app = FastAPI(title="CapGuard Local Console", docs_url=None, redoc_url=None)
+
+    @asynccontextmanager
+    async def lifespan(fast_app: FastAPI):
+        fast_app.state.shutting_down = False
+        try:
+            yield
+        finally:
+            fast_app.state.shutting_down = True
+
+    app = FastAPI(
+        title="CapGuard Local Console",
+        docs_url=None,
+        redoc_url=None,
+        lifespan=lifespan,
+    )
     app.state.session_token = token
+    app.state.shutting_down = False
 
     app.add_middleware(
         CORSMiddleware,
@@ -89,4 +105,10 @@ def run_server(
         session_token=token,
     )
     print(f"CapGuard Console: http://127.0.0.1:{port}/?token={token}", flush=True)
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        timeout_graceful_shutdown=1,
+    )

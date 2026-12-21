@@ -187,13 +187,21 @@ def build_router(
                     yield f"event: alert\nid: {ev.get('event_id', '')}\ndata: {json.dumps(ev)}\n\n"
                 if once:
                     return
-                while not await request.is_disconnected():
-                    await asyncio.sleep(0.5)
-                    new_events = _filtered_events(cursor)
-                    for ev in new_events:
-                        cursor = ev.get("timestamp_utc", cursor)
-                        payload = json.dumps(ev)
-                        yield f"event: alert\nid: {ev.get('event_id', '')}\ndata: {payload}\n\n"
+                try:
+                    while (
+                        not getattr(request.app.state, "shutting_down", False)
+                        and not await request.is_disconnected()
+                    ):
+                        await asyncio.sleep(0.5)
+                        new_events = _filtered_events(cursor)
+                        for ev in new_events:
+                            cursor = ev.get("timestamp_utc", cursor)
+                            payload = json.dumps(ev)
+                            yield (
+                                f"event: alert\nid: {ev.get('event_id', '')}\ndata: {payload}\n\n"
+                            )
+                except asyncio.CancelledError:
+                    return
 
             return StreamingResponse(event_stream(), media_type="text/event-stream")
 
