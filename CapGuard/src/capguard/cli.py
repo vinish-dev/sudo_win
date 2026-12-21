@@ -300,6 +300,11 @@ def run(
             f"({host.landlock_reason}). Running app-level attribution/blocking ONLY.",
             err=True,
         )
+    else:
+        typer.echo(
+            f"capguard: Linux Landlock active (ABI v{host.landlock_abi})",
+            err=True,
+        )
 
     log_path_resolved = log.resolve()
     log_fd = open_log_fd(log_path_resolved)
@@ -317,6 +322,7 @@ def run(
     child_env["CAPGUARD_WORKSPACE_ROOT"] = str(workspace.resolve())
     child_env["CAPGUARD_LOG_FD"] = str(log_fd)
     child_env["CAPGUARD_LOG_PATH"] = str(log_path_resolved)
+    child_env["CAPGUARD_STRICT_OS"] = "1" if strict_os else "0"
 
     # Resolve 'python' to current interpreter so .venv packages/hooks are preserved
     if cmd[0] in {"python", "python3"}:
