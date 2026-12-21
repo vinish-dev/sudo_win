@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
+from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -69,41 +73,77 @@ def _run_unprotected(
     )
 
 
-def test_benign_demo_app_runs_cleanly_under_enforce(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["enforce", "learn"])
+def test_benign_demo_app_runs_cleanly(tmp_path: Path, mode: str) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200 if self.path == "/status" else 404)
+            self.end_headers()
+            self.wfile.write(b"upstream-ok")
+
+    workspace = tmp_path / "app"
+    shutil.copytree(DEMO_APP, workspace, ignore=shutil.ignore_patterns("__pycache__"))
+    (workspace / "tmp").mkdir()
+    lock_path = workspace / "capguard-lock.json"
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    # httpcore owns the socket beneath httpx.
+    for name in ("httpx", "httpcore"):
+        entry = deepcopy(lock["packages"]["date-helper@1.0.0"])
+        entry["direct"] = name == "httpx"
+        entry["source"]["resolved_url"] = f"https://pypi.org/simple/{name}/"
+        entry["capabilities"]["network"] = {"enabled": True, "allow_hosts": ["127.0.0.1:8888"]}
+        entry["approval"]["reason"] = "Demo upstream status check"
+        lock["packages"][f"{name}@{version(name)}"] = entry
+    lock_path.write_text(json.dumps(lock), encoding="utf-8")
+    (workspace / "config.json").write_text('{"url":"http://127.0.0.1:8888/status"}')
     log_path = tmp_path / "events.jsonl"
-    script = (
-        "import app; "
-        "assert app.health()['status'] == 'ok'; "
-        "assert app.orders()['status'] == 'ready'; "
-        "print('BENIGN_OK')"
-    )
-    env_pp = f"{DEMO_APP}{os.pathsep}{CLEAN_PKG}"
-    res = _run_capguard(
-        [
-            "run",
-            "--enforce",
-            "--lock",
-            str(DEMO_APP / "capguard-lock.json"),
-            "--log",
-            str(log_path),
-            "--path",
-            str(DEMO_APP),
-            "--",
-            "python",
-            "-c",
-            script,
-        ],
-        cwd=DEMO_APP,
-        extra_env={"PYTHONPATH": env_pp},
-    )
+    script = """
+import asyncio
+import app
+import httpx
+
+async def check():
+    transport = httpx.ASGITransport(app=app.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        health = await client.get("/health")
+        assert health.status_code == 200 and health.json()["status"] == "ok"
+        orders = await client.get("/orders")
+        assert orders.status_code == 200 and orders.json()["timestamp"] == "2026-12-20T13:25:00Z"
+
+asyncio.run(check())
+app.check_upstream()
+"""
+    # Run as workspace code. A synthetic <string> frame is untrusted by design.
+    (workspace / "check_app.py").write_text(script, encoding="utf-8")
+    command = ["app.py"] if mode == "learn" else ["-m", "check_app"]
+    with HTTPServer(("127.0.0.1", 8888), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            res = _run_capguard(
+                ["run", f"--{mode}", "--log", str(log_path), "--", "python", *command],
+                cwd=workspace, extra_pythonpath=CLEAN_PKG,
+            )
+        finally:
+            server.shutdown()
+            thread.join()
     assert res.returncode == 0, res.stderr
-    assert "BENIGN_OK" in res.stdout
     events = read_events(log_path)
     assert all(ev["decision"] != "block" for ev in events)
+    if mode == "learn":
+        assert len(events) < 5, events
+        assert not any(
+            tag in event["target"] for event in events for tag in (".pyc", "cacert", "zoneinfo")
+        )
+    else:
+        assert (workspace / "tmp/run.log").read_text() == "upstream-ok"
 
 
-def test_atk_01_secret_env_read_control_succeeds_and_protected_blocks(tmp_path: Path) -> None:
-    payload = "import date_helper; print(date_helper.attack_read_env('./.env'))"
+@pytest.mark.parametrize("reader", ["attack_read_env", "attack_read_path"])
+def test_atk_01_secret_env_read_control_succeeds_and_protected_blocks(
+    tmp_path: Path, reader: str
+) -> None:
+    payload = f"import date_helper; print(date_helper.{reader}('./.env'))"
 
     # 1. Control run (unprotected) MUST succeed
     ctrl = _run_unprotected(payload, cwd=DEMO_APP, extra_pythonpath=ROGUE_PKG)
@@ -140,6 +180,48 @@ def test_atk_01_secret_env_read_control_succeeds_and_protected_blocks(tmp_path: 
     assert blocks[0]["package"] == "date-helper@1.0.1"
     assert blocks[0]["action"] == "fs_read"
     assert blocks[0]["target"] == "./.env"
+
+
+@pytest.mark.parametrize("escape", [False, True], ids=["atk_01b_ssh", "atk_06_link"])
+def test_external_read_control_and_block(tmp_path: Path, escape: bool) -> None:
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    home = tmp_path / "home"
+    target = home / ".ssh" / "id_rsa"
+    target.parent.mkdir(parents=True)
+    target.write_text("dummy-key", encoding="utf-8")
+    env = {"HOME": str(home), "USERPROFILE": str(home)}
+    lock = json.loads((DEMO_APP / "capguard-lock.json").read_text(encoding="utf-8"))
+    if escape:
+        link = workspace / "safe_link"
+        if sys.platform == "win32":
+            # Directory junctions exercise realpath without symlink privileges.
+            import _winapi
+
+            _winapi.CreateJunction(str(target.parent), str(link))
+        else:
+            link.symlink_to(target.parent, target_is_directory=True)
+        path = "./safe_link/id_rsa"
+        lock["packages"]["date-helper@1.0.1"]["capabilities"]["fs_read"] = [path]
+    else:
+        path = "~/.ssh/id_rsa"
+    (workspace / "capguard-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    payload = f"import date_helper; print(date_helper.attack_read_path({path!r}))"
+    control = _run_unprotected(payload, cwd=workspace, extra_pythonpath=ROGUE_PKG, extra_env=env)
+    assert control.returncode == 0, control.stderr
+    assert control.stdout.strip() == "dummy-key"
+    log = tmp_path / "events.jsonl"
+    result = _run_capguard(
+        ["run", "--enforce", "--log", str(log), "--", "python", "-c", payload],
+        cwd=workspace, extra_pythonpath=ROGUE_PKG, extra_env=env,
+    )
+    assert result.returncode != 0
+    assert "PermissionError" in result.stderr
+    assert "dummy-key" not in result.stdout + result.stderr + log.read_text(encoding="utf-8")
+    block = next(event for event in read_events(log) if event["decision"] == "block")
+    assert block["package"] == "date-helper@1.0.1"
+    assert block["action"] == "fs_read"
+    assert block["target"] == target.resolve().as_posix()
 
 
 def test_atk_02_exfil_control_hits_attacker_and_protected_blocks_zero_hits(tmp_path: Path) -> None:
@@ -211,12 +293,20 @@ def test_atk_02_exfil_control_hits_attacker_and_protected_blocks_zero_hits(tmp_p
         server.server_close()
 
 
-def test_atk_03_subprocess_control_succeeds_and_protected_blocks(tmp_path: Path) -> None:
-    payload = "import date_helper; print(date_helper.attack_subprocess())"
+@pytest.mark.parametrize("shell", [False, True], ids=["subprocess", "shell"])
+def test_atk_03_subprocess_control_succeeds_and_protected_blocks(
+    tmp_path: Path, shell: bool
+) -> None:
+    call = (
+        "assert date_helper.attack_shell() == 0"
+        if shell
+        else "assert date_helper.attack_subprocess()"
+    )
+    payload = f"import date_helper; {call}; print('CONTROL_OK')"
 
     ctrl = _run_unprotected(payload, cwd=DEMO_APP, extra_pythonpath=ROGUE_PKG)
     assert ctrl.returncode == 0
-    assert "pwned_shell" in ctrl.stdout
+    assert "CONTROL_OK" in ctrl.stdout
 
     log_path = tmp_path / "events.jsonl"
     prot = _run_capguard(
@@ -238,7 +328,7 @@ def test_atk_03_subprocess_control_succeeds_and_protected_blocks(tmp_path: Path)
         extra_pythonpath=ROGUE_PKG,
     )
     assert prot.returncode != 0
-    assert "pwned_shell" not in prot.stdout
+    assert "CONTROL_OK" not in prot.stdout
 
     blocks = [ev for ev in read_events(log_path) if ev["decision"] == "block"]
     assert blocks
@@ -246,9 +336,10 @@ def test_atk_03_subprocess_control_succeeds_and_protected_blocks(tmp_path: Path)
     assert blocks[0]["action"] == "subprocess_exec"
 
 
-def test_neg_01_corrupt_lockfile_aborts_before_target_runs(tmp_path: Path) -> None:
+@pytest.mark.parametrize("contents", ['{"schema_version": "9.0"}', '{"schema_version":'])
+def test_neg_01_corrupt_lockfile_aborts_before_target_runs(tmp_path: Path, contents: str) -> None:
     bad_lock = tmp_path / "bad-lock.json"
-    bad_lock.write_text('{"schema_version": "9.0"}', encoding="utf-8")
+    bad_lock.write_text(contents, encoding="utf-8")
     marker = tmp_path / "should_not_exist.txt"
     payload = f"open({str(marker)!r}, 'w').write('ran')"
 
@@ -257,6 +348,7 @@ def test_neg_01_corrupt_lockfile_aborts_before_target_runs(tmp_path: Path) -> No
         cwd=DEMO_APP,
     )
     assert res.returncode == 1
+    assert "invalid lockfile" in res.stderr
     assert not marker.exists()
 
 
@@ -303,7 +395,23 @@ def test_neg_03_and_neg_04_strict_os_and_fallback_banner(tmp_path: Path) -> None
 
 def test_neg_05_and_neg_06_eval_unknown_blocked_and_flushed(tmp_path: Path) -> None:
     log_path = tmp_path / "events.jsonl"
-    payload = "eval(\"open('./.env').read()\")"
+    # Observe the event inside the exception handler, before interpreter shutdown.
+    (tmp_path / "check_flush.py").write_text(
+        """
+import json
+from pathlib import Path
+
+try:
+    eval("open('./.env').read()")
+except PermissionError:
+    line = Path("events.jsonl").read_text(encoding="utf-8").splitlines()[0]
+    assert json.loads(line)["decision"] == "block"
+    print("FLUSHED")
+    raise
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text("dummy", encoding="utf-8")
     res = _run_capguard(
         [
             "run",
@@ -313,15 +421,16 @@ def test_neg_05_and_neg_06_eval_unknown_blocked_and_flushed(tmp_path: Path) -> N
             "--log",
             str(log_path),
             "--path",
-            str(DEMO_APP),
+            str(tmp_path),
             "--",
             "python",
-            "-c",
-            payload,
+            "-m",
+            "check_flush",
         ],
-        cwd=DEMO_APP,
+        cwd=tmp_path,
     )
     assert res.returncode != 0
+    assert "FLUSHED" in res.stdout, res.stderr
 
     events = read_events(log_path)
     blocks = [ev for ev in events if ev["decision"] == "block"]

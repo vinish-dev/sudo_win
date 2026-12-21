@@ -107,10 +107,9 @@ def _match_fs_rule(
     for pattern in allowed_patterns:
         if pattern in {"*", "/"}:
             continue
-        if pattern.startswith("./"):
-            expanded = os.path.realpath(str(ws_resolved / pattern[2:]))
-        else:
-            expanded = os.path.realpath(pattern)
+        # Resolve the requested path only. Following links in the stored grant
+        # would let a replacement link redirect permission to another file.
+        expanded = os.path.abspath(ws_resolved / pattern)
         expanded_posix = expanded.replace("\\", "/")
         real_posix = real_target.replace("\\", "/")
         if norm_target == pattern or real_posix == expanded_posix:
@@ -410,13 +409,13 @@ def install_hooks(
     def _check_env(key: Any) -> None:
         if _is_guarded() or not isinstance(key, str):
             return
-        frames = traceback.extract_stack()[:-2]
-        if frames and not SENSITIVE_ENV_RE.search(key):
-            inner_norm = os.path.normcase(os.path.abspath(frames[-1].filename))
-            if pkg_resolver.is_stdlib(inner_norm):
-                return
         _enter_guard()
         try:
+            frames = traceback.extract_stack()[:-2]
+            if frames and not SENSITIVE_ENV_RE.search(key):
+                inner_norm = os.path.normcase(os.path.abspath(frames[-1].filename))
+                if pkg_resolver.is_stdlib(inner_norm):
+                    return
             _evaluate_and_enforce(
                 policy=policy,
                 mode=mode,

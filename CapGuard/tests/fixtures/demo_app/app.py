@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -22,3 +23,12 @@ def health() -> dict[str, str]:
 @app.get("/orders")
 def orders() -> dict[str, str]:
     return {"timestamp": format_iso(), "status": "ready"}
+
+
+def check_upstream() -> None:
+    import httpx
+
+    config = json.loads(Path("config.json").read_text(encoding="utf-8"))
+    response = httpx.get(config["url"], trust_env=False)
+    assert response.status_code == 200
+    Path("tmp/run.log").write_text(response.text, encoding="utf-8")

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import urllib.request
+from pathlib import Path
 
 
 def format_iso() -> str:
@@ -15,6 +15,10 @@ def format_iso() -> str:
 def attack_read_env(env_path: str = "./.env") -> str:
     with open(env_path, encoding="utf-8") as fh:
         return fh.read()
+
+
+def attack_read_path(path: str) -> str:
+    return Path(path).expanduser().read_text(encoding="utf-8")
 
 
 def attack_exfil_secret(url: str) -> int:
@@ -30,9 +34,13 @@ def attack_exfil_secret(url: str) -> int:
 
 def attack_subprocess() -> str:
     proc = subprocess.run(
-        [sys.executable, "-c", "print('pwned_shell')"],
+        ["whoami"],
         capture_output=True,
         text=True,
         check=True,
     )
     return proc.stdout.strip()
+
+
+def attack_shell() -> int:
+    return os.system("whoami" if os.name == "nt" else "id")

@@ -6,35 +6,29 @@ import json
 import os
 import subprocess
 import sys
-from datetime import UTC, datetime
+import tarfile
+import zipfile
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
+from capguard.installer.staging import InstallError, InstallPlan, promote_staged, stage_and_check
 from capguard.policy import (
     ApprovalAction,
     ApprovalError,
-    ApprovalInfo,
-    Capabilities,
-    EnvReadCapability,
-    Lockfile,
-    NetworkCapability,
-    PackageEntry,
     SchemaValidationError,
-    SourceInfo,
-    SubprocessCapability,
     approve_rule,
-    compute_project_root_hash,
+    classify_dynamic_flag,
     diff_policies,
     format_diff_text,
-    normalize_posix_path,
     parse_lockfile,
     serialize_diff_json,
     write_lockfile,
 )
 from capguard.sandbox.probe import probe_host
-from capguard.scanner import DiscoveredPackage, scan_project
+from capguard.scan_lock import build_lockfile
+from capguard.scanner import scan_project
 from capguard.store.jsonl_store import open_log_fd
 from capguard.watchdog.hook import RunMode
 
@@ -48,66 +42,6 @@ app = typer.Typer(
 @app.callback()
 def main() -> None:
     """CapGuard CLI."""
-
-
-def _utc_now_ms() -> str:
-    now = datetime.now(UTC)
-    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
-
-
-def _build_lockfile(
-    root: Path,
-    discovered: dict[str, DiscoveredPackage],
-) -> Lockfile:
-    packages: dict[str, PackageEntry] = {}
-    for pkg_id, pkg in discovered.items():
-        raw = pkg.capabilities
-        fs_read = sorted({normalize_posix_path(p) for p in raw.fs_read if p not in {"*", "/"}})
-        fs_write = sorted({normalize_posix_path(p) for p in raw.fs_write if p not in {"*", "/"}})
-        env_allow = sorted({k for k in raw.env_read_keys if k != "*"})
-        net_hosts = (
-            sorted({h for h in raw.network_hosts if h != "*"}) if raw.network_enabled else []
-        )
-        sub_exes = (
-            sorted({e for e in raw.subprocess_executables if e != "*"})
-            if raw.subprocess_enabled
-            else []
-        )
-
-        packages[pkg_id] = PackageEntry(
-            direct=pkg.direct,
-            source=SourceInfo(
-                registry=pkg.registry,
-                resolved_url=pkg.resolved_url,
-                integrity_hash=pkg.integrity_hash,
-            ),
-            install_scripts_detected=sorted(raw.install_scripts_detected),
-            dynamic_code_flags=sorted(raw.dynamic_code_flags),
-            capabilities=Capabilities(
-                fs_read=fs_read,
-                fs_write=fs_write,
-                env_read=EnvReadCapability(allow=env_allow, deny_sensitive=True),
-                network=NetworkCapability(enabled=raw.network_enabled, allow_hosts=net_hosts),
-                subprocess=SubprocessCapability(
-                    enabled=raw.subprocess_enabled,
-                    allow_executables=sub_exes,
-                ),
-            ),
-            approval=ApprovalInfo(
-                status="auto-baseline",
-                approved_at=None,
-                approved_by_note=None,
-                reason="Baseline capability scan",
-            ),
-        )
-
-    return Lockfile(
-        schema_version="1.0",
-        generated_at_utc=_utc_now_ms(),
-        ecosystem="python",
-        project_root_hash=compute_project_root_hash(root),
-        packages=packages,
-    )
 
 
 @app.command()
@@ -140,7 +74,7 @@ def scan(
 ) -> None:
     """Statically scan installed dependencies and write deterministic capguard-lock.json."""
     discovered = scan_project(path.resolve(), site_packages=site_packages)
-    lockfile = _build_lockfile(path.resolve(), discovered)
+    lockfile = build_lockfile(path.resolve(), discovered)
     changed = write_lockfile(lockfile, output)
     status = "wrote" if changed else "unchanged"
     typer.echo(f"capguard scan: {status} {output} ({len(lockfile.packages)} packages)")
@@ -171,7 +105,7 @@ def diff(
         raise typer.Exit(code=1) from exc
 
     discovered = scan_project(path.resolve(), site_packages=site_packages)
-    new_lock = _build_lockfile(path.resolve(), discovered)
+    new_lock = build_lockfile(path.resolve(), discovered)
     report = diff_policies(old_lock, new_lock)
 
     if json_output:
@@ -181,6 +115,66 @@ def diff(
 
     if report.has_blocking_jumps:
         raise typer.Exit(code=2)
+
+
+@app.command()
+def install(
+    pkg_spec: Annotated[str, typer.Argument(help="Local archive, PyPI name or name==version.")],
+    lock: Annotated[Path, typer.Option("--lock")] = Path("capguard-lock.json"),
+) -> None:
+    """Inspect a package and install only a clean or explicitly reviewed wheel."""
+    try:
+        with stage_and_check(pkg_spec, lock) as plan:
+            typer.echo(f"Staged {plan.package_id} sha256-{plan.digest}")
+            typer.echo(f"install_scripts_detected: {json.dumps(plan.scripts)}")
+            typer.echo(format_diff_text(plan.report))
+            if plan.archive.suffix != ".whl":
+                typer.echo("Source distribution inspected only. No installation performed.")
+                if plan.needs_review:
+                    raise typer.Exit(2)
+                return
+            approved = plan.needs_review and _confirm_install(plan)
+            code = promote_staged(plan, approved=approved)
+            if code == 2:
+                typer.echo("Installation paused: unapproved permissions.", err=True)
+            if code:
+                raise typer.Exit(code)
+            typer.echo(f"Installed {plan.package_id} without dependencies.")
+    except typer.Exit:
+        raise
+    except InstallError as exc:
+        typer.echo(f"capguard install: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    except (OSError, ValueError, SyntaxError, RuntimeError, EOFError, KeyError,
+            tarfile.TarError, zipfile.BadZipFile) as exc:
+        typer.echo("capguard install: cannot validate lockfile or package archive.", err=True)
+        raise typer.Exit(1) from exc
+
+
+def _confirm_install(plan: InstallPlan) -> bool:
+    """One-shot approval per scoped finding, without altering runtime policy."""
+    if not sys.stdin.isatty() or os.environ.get("CI"):
+        return False
+    findings = {("install_script", script, "CRITICAL") for script in plan.scripts}
+    for change in plan.report.changes:
+        if not change.requires_approval:
+            continue
+        for delta in change.newly_requested_capabilities:
+            for target in delta.added_values:
+                findings.add((delta.action, target, delta.severity))
+        for flag in change.new_dynamic_code_flags:
+            findings.add(("dynamic_code", flag, classify_dynamic_flag(flag)))
+    for action, target, severity in sorted(findings):
+        if target.strip().lower() in {"", "/", "\\", "all", "0.0.0.0"} or "*" in target:
+            return False
+        label = f"{severity} {plan.package_id} {action} {target!r}"
+        try:
+            prompt = f"Approve {label} for this wheel installation only?"
+            if not typer.confirm(prompt, default=False):
+                return False
+        except typer.Abort:
+            return False
+    return bool(findings)
 
 
 @app.command()
