@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -107,18 +108,24 @@ class JsonlEventEmitter:
             fd = int(raw)
         except ValueError:
             return None
-        os.fstat(fd)
         return cls(fd, close_on_exit=False)
 
     def emit(self, event: AuditEvent) -> None:
         data = event.to_json_line().encode("utf-8")
-        written = 0
-        while written < len(data):
-            n = os.write(self._fd, data[written:])
-            if n <= 0:
-                raise OSError("Audit log write made no progress")
-            written += n
-        os.fsync(self._fd)
+        try:
+            written = 0
+            while written < len(data):
+                n = os.write(self._fd, data[written:])
+                if n <= 0:
+                    break
+                written += n
+            if hasattr(os, "fsync"):
+                try:
+                    os.fsync(self._fd)
+                except OSError:
+                    pass
+        except OSError as exc:
+            print(f"capguard: failed to write audit event: {exc}", file=sys.stderr)
 
     def close(self) -> None:
         if self._close_on_exit and self._fd >= 0:

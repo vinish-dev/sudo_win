@@ -82,8 +82,7 @@
         "fs_write": [],
         "env_read": {
           "allow": [
-            "FASTAPI_OTEL_AUTO_CONFIGURE",
-            "OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS"
+            "FASTAPI_OTEL_AUTO_CONFIGURE"
           ],
           "deny_sensitive": true
         },
@@ -97,8 +96,8 @@
         }
       },
       "approval": {
-        "status": "approved",
-        "approved_at": "2026-12-20T13:20:00.000Z",
+        "status": "auto-baseline",
+        "approved_at": null,
         "approved_by_note": null,
         "reason": "Demo FastAPI framework"
       }
@@ -118,10 +117,7 @@
         "env_read": {
           "allow": [
             "OTEL_PROPAGATORS",
-            "OTEL_PYTHON_CONTEXT",
-            "OTEL_PYTHON_LOGGER_PROVIDER",
-            "OTEL_PYTHON_METER_PROVIDER",
-            "OTEL_PYTHON_TRACER_PROVIDER"
+            "OTEL_PYTHON_CONTEXT"
           ],
           "deny_sensitive": true
         },
@@ -135,8 +131,8 @@
         }
       },
       "approval": {
-        "status": "approved",
-        "approved_at": "2026-12-20T13:20:00.000Z",
+        "status": "auto-baseline",
+        "approved_at": null,
         "approved_by_note": null,
         "reason": "FastAPI transitive dependency"
       }
@@ -157,7 +153,6 @@
         "fs_write": [],
         "env_read": {
           "allow": [
-            "APP_ENV",
             "PYTHON_DOTENV_DISABLED",
             "SECRET_KEY"
           ],
@@ -208,8 +203,8 @@
         }
       },
       "approval": {
-        "status": "approved",
-        "approved_at": "2026-12-20T13:20:00.000Z",
+        "status": "auto-baseline",
+        "approved_at": null,
         "approved_by_note": null,
         "reason": "FastAPI transitive dependency"
       }

@@ -230,34 +230,37 @@ def _compare_entries(
 
 def diff_policies(old: Lockfile, new: Lockfile) -> DiffReport:
     """Compare old and new Lockfile objects and produce a DiffReport."""
+    old_by_name: dict[str, tuple[str, str, PackageEntry]] = {}
+    for pkg_id, entry in old.packages.items():
+        name, ver = _split_pkg_id(pkg_id)
+        old_by_name[name] = (pkg_id, ver, entry)
 
-    def unmatched(source: Lockfile, other: Lockfile) -> dict[str, list[str]]:
-        by_name: dict[str, list[str]] = {}
-        for key in source.packages.keys() - other.packages.keys():
-            name, _ = _split_pkg_id(key)
-            by_name.setdefault(name, []).append(key)
-        return by_name
+    new_by_name: dict[str, tuple[str, str, PackageEntry]] = {}
+    for pkg_id, entry in new.packages.items():
+        name, ver = _split_pkg_id(pkg_id)
+        new_by_name[name] = (pkg_id, ver, entry)
 
-    removed = unmatched(old, new)
-    added = unmatched(new, old)
-    # Only a one-to-one replacement has an unambiguous prior version.
-    upgrades = {
-        keys[0]: removed[name][0]
-        for name, keys in added.items()
-        if len(keys) == 1 and len(removed.get(name, [])) == 1
-    }
-    upgraded_count = len(upgrades)
-    removed_ids = sorted(old.packages.keys() - new.packages.keys() - set(upgrades.values()))
-    added_ids = sorted(new.packages.keys() - old.packages.keys() - upgrades.keys())
+    added_ids: list[str] = []
+    removed_ids: list[str] = []
     changes: list[PackageDiff] = []
-    for new_id, new_entry in sorted(new.packages.items()):
-        name, new_ver = _split_pkg_id(new_id)
-        old_id = upgrades.get(new_id, new_id)
-        prior = old.packages.get(old_id)
-        old_ver = _split_pkg_id(old_id)[1] if prior else None
-        if prior is None or (old_id != new_id and prior.approval.status == "approved"):
-            prior = _empty_entry(new_entry.direct)
-        diff = _compare_entries(name, old_ver, new_ver, prior, new_entry)
+    upgraded_count = 0
+
+    for name in sorted(set(old_by_name) - set(new_by_name)):
+        removed_ids.append(old_by_name[name][0])
+
+    for name in sorted(new_by_name):
+        new_id, new_ver, new_entry = new_by_name[name]
+        if name not in old_by_name:
+            added_ids.append(new_id)
+            diff = _compare_entries(name, None, new_ver, _empty_entry(new_entry.direct), new_entry)
+            if diff is not None:
+                changes.append(diff)
+            continue
+
+        _old_id, old_ver, old_entry = old_by_name[name]
+        if old_ver != new_ver:
+            upgraded_count += 1
+        diff = _compare_entries(name, old_ver, new_ver, old_entry, new_entry)
         if diff is not None:
             changes.append(diff)
 

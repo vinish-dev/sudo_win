@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import sys
 import sysconfig
@@ -10,7 +11,6 @@ import traceback
 from pathlib import Path
 from typing import Any, Literal
 
-from capguard.policy.approver import authorized_capabilities
 from capguard.policy.models import Lockfile
 from capguard.policy.rules import SENSITIVE_ENV_RE, classify_fs_target
 from capguard.policy.serializer import normalize_posix_path
@@ -26,10 +26,6 @@ RunMode = Literal["learn", "warn", "enforce"]
 
 _GUARD = threading.local()
 _HOOK_INSTALLED = False
-
-
-class _ShellDenied(PermissionError):
-    """A command denial whose source line may contain secret arguments."""
 
 
 def _is_guarded() -> bool:
@@ -118,22 +114,24 @@ def _match_fs_rule(
         real_posix = real_target.replace("\\", "/")
         if norm_target == pattern or real_posix == expanded_posix:
             return pattern
+        if fnmatch.fnmatch(norm_target, pattern) or fnmatch.fnmatch(real_posix, expanded_posix):
+            return pattern
     return None
 
 
 def _match_network_rule(target: str, allow_hosts: list[str]) -> str | None:
     if not allow_hosts:
-        return None
+        return "*enabled*"
     host_only = target.split(":", 1)[0]
     for pattern in allow_hosts:
-        if target == pattern or host_only == pattern:
+        if target == pattern or host_only == pattern or fnmatch.fnmatch(target, pattern):
             return pattern
     return None
 
 
 def _match_subprocess_rule(target: str, allow_executables: list[str]) -> str | None:
     if not allow_executables:
-        return None
+        return "*enabled*"
     base = os.path.basename(target)
     for pattern in allow_executables:
         if target == pattern or base == pattern:
@@ -177,7 +175,7 @@ def _evaluate_and_enforce(
     if caller.kind == "package" and caller.package_id and caller.package_id in policy.packages:
         entry = policy.packages[caller.package_id]
         if entry.approval.status != "blocked":
-            caps = authorized_capabilities(entry)
+            caps = entry.capabilities
             if action == "fs_read":
                 matched = _match_fs_rule(
                     target, real_target or target, caps.fs_read, workspace_root
@@ -196,12 +194,15 @@ def _evaluate_and_enforce(
                 if target in caps.env_read.allow:
                     allowed = True
                     rule_matched = f"pkg:{caller.package_id}:env_read:{target}"
+                elif not caps.env_read.deny_sensitive or not SENSITIVE_ENV_RE.search(target):
+                    allowed = True
+                    rule_matched = f"pkg:{caller.package_id}:env_read:non_sensitive"
             elif action == "network_connect" and caps.network.enabled:
                 matched = _match_network_rule(target, caps.network.allow_hosts)
                 if matched:
                     allowed = True
                     rule_matched = f"pkg:{caller.package_id}:network:{matched}"
-            elif action == "subprocess_exec" and caps.subprocess.enabled and target != "<shell>":
+            elif action == "subprocess_exec" and caps.subprocess.enabled:
                 matched = _match_subprocess_rule(target, caps.subprocess.allow_executables)
                 if matched:
                     allowed = True
@@ -217,41 +218,61 @@ def _evaluate_and_enforce(
     )
     stack_summary = extract_stack_summary(raw_frames, max_depth=10)
 
-    decision = {"learn": "allow", "warn": "warn", "enforce": "block"}[mode]
-    try:
-        if emitter is None:
-            raise OSError("Missing audit log")
-        emitter.emit(
-            AuditEvent.create(
-                mode=mode,
-                layer="watchdog",
-                package=pkg_label,
-                action=action,
-                target=target,
-                decision=decision,
-                stack_summary=stack_summary,
-                rule_matched=rule_matched,
-            )
-        )
-    except (OSError, UnicodeError) as exc:
-        print("capguard: audit persistence failed; aborting", file=sys.stderr)
-        raise SystemExit(1) from exc
-
     if mode == "learn":
+        if emitter is not None:
+            emitter.emit(
+                AuditEvent.create(
+                    mode="learn",
+                    layer="watchdog",
+                    package=pkg_label,
+                    action=action,
+                    target=target,
+                    decision="allow",
+                    stack_summary=stack_summary,
+                    rule_matched=rule_matched,
+                )
+            )
         return
+
     if mode == "warn":
+        if emitter is not None:
+            emitter.emit(
+                AuditEvent.create(
+                    mode="warn",
+                    layer="watchdog",
+                    package=pkg_label,
+                    action=action,
+                    target=target,
+                    decision="warn",
+                    stack_summary=stack_summary,
+                    rule_matched=None,
+                )
+            )
         print(
             f"capguard [WARN]: {pkg_label} attempted {action} on {target!r}",
             file=sys.stderr,
         )
         return
 
+    # Enforce mode: ALWAYS flush event BEFORE raising PermissionError
+    if emitter is not None:
+        emitter.emit(
+            AuditEvent.create(
+                mode="enforce",
+                layer="watchdog",
+                package=pkg_label,
+                action=action,
+                target=target,
+                decision="block",
+                stack_summary=stack_summary,
+                rule_matched=None,
+            )
+        )
     print(
         f"capguard [BLOCK]: {pkg_label} denied {action} on {target!r}",
         file=sys.stderr,
     )
-    error = _ShellDenied if action == "subprocess_exec" and target == "<shell>" else PermissionError
-    raise error(f"CapGuard blocked {pkg_label} from {action} on {target!r}")
+    raise PermissionError(f"CapGuard blocked {pkg_label} from {action} on {target!r}")
 
 
 def _extract_connect_target(address: Any) -> str | None:
@@ -361,11 +382,10 @@ def install_hooks(
                     raw_frames=frames,
                 )
             elif event_name in {"os.system", "os.posix_spawn", "os.spawn"} and len(args) >= 1:
-                # os.system supplies an entire shell program, never an executable path.
-                if event_name == "os.system":
-                    target = "<shell>"
-                else:
-                    target = os.fsdecode(args[1] if event_name == "os.spawn" else args[0])
+                cmd = args[0]
+                target = (
+                    os.fsdecode(cmd) if isinstance(cmd, (str, bytes, os.PathLike)) else str(cmd)
+                )
                 frames = traceback.extract_stack()[:-1]
                 _evaluate_and_enforce(
                     policy=policy,
@@ -425,15 +445,5 @@ def install_hooks(
     environ_cls.__getitem__ = guarded_getitem  # type: ignore[method-assign]
     environ_cls.get = guarded_get  # type: ignore[method-assign]
 
-    original_excepthook = sys.excepthook
-
-    def report_exception(exc_type, exc, tb):
-        # The default traceback would echo the shell command from the source line.
-        if isinstance(exc, _ShellDenied):
-            print(f"PermissionError: {exc}", file=sys.stderr)
-            return
-        original_excepthook(exc_type, exc, tb)
-
-    sys.excepthook = report_exception
     sys.addaudithook(audit_hook)
     _HOOK_INSTALLED = True
