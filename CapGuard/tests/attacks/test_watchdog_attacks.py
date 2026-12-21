@@ -86,18 +86,25 @@ def test_benign_demo_app_runs_cleanly(tmp_path: Path, mode: str) -> None:
     (workspace / "tmp").mkdir()
     lock_path = workspace / "capguard-lock.json"
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    # httpcore owns the socket beneath httpx.
-    for name in ("httpx", "httpcore"):
-        entry = deepcopy(lock["packages"]["date-helper@1.0.0"])
-        entry["direct"] = name == "httpx"
-        entry["source"]["resolved_url"] = f"https://pypi.org/simple/{name}/"
-        entry["capabilities"]["network"] = {"enabled": True, "allow_hosts": ["127.0.0.1:8888"]}
-        entry["approval"]["reason"] = "Demo upstream status check"
-        lock["packages"][f"{name}@{version(name)}"] = entry
-    lock_path.write_text(json.dumps(lock), encoding="utf-8")
-    (workspace / "config.json").write_text('{"url":"http://127.0.0.1:8888/status"}')
-    log_path = tmp_path / "events.jsonl"
-    script = """
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        port = server.server_address[1]
+        # httpcore owns the socket beneath httpx.
+        for name in ("httpx", "httpcore"):
+            entry = deepcopy(lock["packages"]["date-helper@1.0.0"])
+            entry["direct"] = name == "httpx"
+            entry["source"]["resolved_url"] = f"https://pypi.org/simple/{name}/"
+            entry["capabilities"]["network"] = {
+                "enabled": True,
+                "allow_hosts": [f"127.0.0.1:{port}"],
+            }
+            entry["approval"]["reason"] = "Demo upstream status check"
+            lock["packages"][f"{name}@{version(name)}"] = entry
+        lock_path.write_text(json.dumps(lock), encoding="utf-8")
+        (workspace / "config.json").write_text(
+            json.dumps({"url": f"http://127.0.0.1:{port}/status"})
+        )
+        log_path = tmp_path / "events.jsonl"
+        script = """
 import asyncio
 import app
 import httpx
@@ -113,10 +120,9 @@ async def check():
 asyncio.run(check())
 app.check_upstream()
 """
-    # Run as workspace code. A synthetic <string> frame is untrusted by design.
-    (workspace / "check_app.py").write_text(script, encoding="utf-8")
-    command = ["app.py"] if mode == "learn" else ["-m", "check_app"]
-    with HTTPServer(("127.0.0.1", 8888), Handler) as server:
+        # Run as workspace code. A synthetic <string> frame is untrusted by design.
+        (workspace / "check_app.py").write_text(script, encoding="utf-8")
+        command = ["app.py"] if mode == "learn" else ["-m", "check_app"]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -198,7 +204,10 @@ def test_external_read_control_and_block(tmp_path: Path, escape: bool) -> None:
             # Directory junctions exercise realpath without symlink privileges.
             import _winapi
 
-            _winapi.CreateJunction(str(target.parent), str(link))
+            try:
+                _winapi.CreateJunction(str(target.parent), str(link))
+            except OSError as exc:
+                pytest.skip(f"Windows junction creation denied: {exc}")
         else:
             link.symlink_to(target.parent, target_is_directory=True)
         path = "./safe_link/id_rsa"
