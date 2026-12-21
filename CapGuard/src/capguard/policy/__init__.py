@@ -1,5 +1,21 @@
-"""Policy models, schema validation, and deterministic lockfile serialization."""
+"""Policy models, schema validation, rules, diffing, approval, and serialization."""
 
+from capguard.policy.approver import (
+    ApprovalAction,
+    ApprovalError,
+    CriticalConfirmationError,
+    WildcardApprovalError,
+    approve_rule,
+)
+from capguard.policy.differ import (
+    CapabilityDelta,
+    DiffReport,
+    DiffSummary,
+    PackageDiff,
+    diff_policies,
+    format_diff_text,
+    serialize_diff_json,
+)
 from capguard.policy.models import (
     ApprovalInfo,
     Capabilities,
@@ -14,6 +30,15 @@ from capguard.policy.models import (
     SubprocessCapability,
     parse_lockfile,
 )
+from capguard.policy.rules import (
+    SENSITIVE_ENV_RE,
+    SEVERITY_RANK,
+    Severity,
+    classify_dynamic_flag,
+    classify_env_key,
+    classify_fs_target,
+    compute_project_root_hash,
+)
 from capguard.policy.serializer import (
     normalize_lockfile,
     normalize_posix_path,
@@ -22,20 +47,39 @@ from capguard.policy.serializer import (
 )
 
 __all__ = [
+    "ApprovalAction",
+    "ApprovalError",
     "ApprovalInfo",
     "Capabilities",
+    "CapabilityDelta",
+    "CriticalConfirmationError",
+    "DiffReport",
+    "DiffSummary",
     "DynamicCodeFlag",
     "EnvReadCapability",
     "Lockfile",
     "NetworkCapability",
+    "PackageDiff",
     "PackageEntry",
+    "SENSITIVE_ENV_RE",
+    "SEVERITY_RANK",
     "SchemaValidationError",
     "SchemaVersionError",
+    "Severity",
     "SourceInfo",
     "SubprocessCapability",
+    "WildcardApprovalError",
+    "approve_rule",
+    "classify_dynamic_flag",
+    "classify_env_key",
+    "classify_fs_target",
+    "compute_project_root_hash",
+    "diff_policies",
+    "format_diff_text",
     "normalize_lockfile",
     "normalize_posix_path",
     "parse_lockfile",
+    "serialize_diff_json",
     "serialize_lockfile",
     "write_lockfile",
 ]
