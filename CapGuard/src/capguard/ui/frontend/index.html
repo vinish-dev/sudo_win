@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CapGuard — Local Capability Console</title>
+  <style>
+    :root {
+      --bg: #0B0F14;
+      --elevated: #111827;
+      --border: #1F2937;
+      --border-strong: #374151;
+      --text: #E5E7EB;
+      --text-strong: #F9FAFB;
+      --muted: #9CA3AF;
+      --safe-bg: #052E16;
+      --safe-border: #166534;
+      --safe-text: #4ADE80;
+      --warn-bg: #451A03;
+      --warn-border: #92400E;
+      --warn-text: #FBBF24;
+      --high-bg: #431407;
+      --high-border: #9A3412;
+      --high-text: #FB923C;
+      --crit-bg: #450A0A;
+      --crit-border: #991B1B;
+      --crit-text: #F87171;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .topbar {
+      height: 48px;
+      border-bottom: 1px solid var(--border);
+      background: var(--elevated);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .topbar-left { display: flex; align-items: center; gap: 16px; }
+    .brand { font-weight: 700; color: var(--text-strong); letter-spacing: 0.02em; }
+    .tabs { display: flex; gap: 4px; }
+    .tab {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .tab.active {
+      color: var(--text-strong);
+      border-color: var(--border-strong);
+      background: var(--bg);
+    }
+    .pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 3px 8px;
+      border: 1px solid var(--border-strong);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pill-safe { background: var(--safe-bg); border-color: var(--safe-border); color: var(--safe-text); }
+    .pill-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
+    .pill-high { background: var(--high-bg); border-color: var(--high-border); color: var(--high-text); }
+    .pill-crit { background: var(--crit-bg); border-color: var(--crit-border); color: var(--crit-text); }
+    .pill-muted { background: transparent; border-color: var(--border-strong); color: var(--muted); }
+    .badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      text-transform: uppercase;
+      display: inline-block;
+      margin-right: 4px;
+    }
+    .main { max-width: 1280px; margin: 0 auto; padding: 16px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    input[type="text"], textarea {
+      background: var(--elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--text-strong);
+      padding: 6px 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .btn {
+      background: var(--elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      padding: 5px 10px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .btn.active { border-color: var(--safe-border); color: var(--safe-text); }
+    .btn-approve { background: var(--safe-bg); border-color: var(--safe-border); color: var(--safe-text); }
+    .btn-crit { background: var(--crit-bg); border-color: var(--crit-border); color: var(--crit-text); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    table { width: 100%; border-collapse: collapse; border: 1px solid var(--border); }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--elevated);
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+    }
+    tr.detail-row td { background: var(--elevated); padding: 12px; }
+    .kv-grid { display: grid; grid-template-columns: 180px 1fr; gap: 6px 12px; font-size: 12px; }
+    .diff-card {
+      border: 1px solid var(--border-strong);
+      background: var(--elevated);
+      margin-bottom: 12px;
+    }
+    .diff-header {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .diff-line {
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      border-left: 3px solid var(--crit-border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .diff-line:last-child { border-bottom: none; }
+    .empty-box {
+      border: 1px solid var(--border);
+      background: var(--elevated);
+      padding: 20px;
+      color: var(--muted);
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+    }
+    .modal {
+      width: 560px;
+      max-width: 95vw;
+      background: var(--elevated);
+      border: 1px solid var(--crit-border);
+      padding: 16px;
+    }
+    .modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      font-weight: 600;
+      color: var(--text-strong);
+    }
+    .error-banner {
+      background: var(--crit-bg);
+      border: 1px solid var(--crit-border);
+      color: var(--crit-text);
+      padding: 8px 12px;
+      margin-bottom: 12px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const urlToken = params.get("token");
+      if (urlToken) {
+        sessionStorage.setItem("capguard_token", urlToken);
+        window.history.replaceState({}, "", "/");
+      }
+
+      const state = {
+        view: "packages",
+        posture: null,
+        packages: [],
+        diffs: null,
+        alerts: [],
+        sseStatus: "connecting",
+        paused: false,
+        pkgFilter: "",
+        pkgScope: "all",
+        pkgSortAsc: true,
+        expandedPkg: null,
+        alertDecision: "all",
+        alertPkgFilter: "",
+        expandedAlert: null,
+        modal: null,
+        modalReason: "",
+        modalConfirm: false,
+        modalError: "",
+      };
+
+      function getToken() {
+        return sessionStorage.getItem("capguard_token") || "";
+      }
+
+      async function fetchJson(url, opts) {
+        const res = await fetch(url, opts);
+        const data = await res.json();
+        if (!res.ok) throw data;
+        return data;
+      }
+
+      async function loadAll() {
+        try {
+          const [pkgsData, diffsData, alertsData] = await Promise.all([
+            fetchJson("/api/packages"),
+            fetchJson("/api/diffs"),
+            fetchJson("/api/alerts?limit=200"),
+          ]);
+          state.posture = pkgsData.sandbox_posture;
+          state.packages = pkgsData.packages || [];
+          state.diffs = diffsData;
+          state.alerts = (alertsData.events || []).slice().reverse();
+        } catch (err) {
+          console.error("Failed to load CapGuard state:", err);
+        }
+        render();
+      }
+
+      function connectSse() {
+        const es = new EventSource("/api/alerts");
+        es.onopen = () => {
+          state.sseStatus = "connected";
+          render();
+        };
+        es.addEventListener("alert", (ev) => {
+          if (state.paused) return;
+          try {
+            const parsed = JSON.parse(ev.data);
+            if (!state.alerts.some((a) => a.event_id === parsed.event_id)) {
+              state.alerts.unshift(parsed);
+              if (state.alerts.length > 500) state.alerts.pop();
+              render();
+            }
+          } catch (_) {}
+        });
+        es.onerror = () => {
+          state.sseStatus = "reconnecting";
+          render();
+        };
+      }
+
+      function el(tag, attrs, ...children) {
+        const node = document.createElement(tag);
+        if (attrs) {
+          for (const [k, v] of Object.entries(attrs)) {
+            if (k === "className") node.className = v;
+            else if (k.startsWith("on") && typeof v === "function") {
+              node.addEventListener(k.slice(2).toLowerCase(), v);
+            } else if (v !== false && v !== null && v !== undefined) {
+              node.setAttribute(k, v === true ? "" : String(v));
+            }
+          }
+        }
+        for (const ch of children.flat()) {
+          if (ch === null || ch === undefined || ch === false) continue;
+          node.appendChild(typeof ch === "string" ? document.createTextNode(ch) : ch);
+        }
+        return node;
+      }
+
+      function badgeClass(badge) {
+        if (badge === "EXEC" || badge === "INSTALL") return "badge pill-crit";
+        if (badge === "NET" || badge === "DYN") return "badge pill-high";
+        if (badge === "FS" || badge === "ENV") return "badge pill-warn";
+        return "badge pill-muted";
+      }
+
+      function severityClass(sev) {
+        if (sev === "CRITICAL" || sev === "block") return "pill pill-crit";
+        if (sev === "HIGH") return "pill pill-high";
+        if (sev === "MEDIUM" || sev === "warn") return "pill pill-warn";
+        if (sev === "allow" || sev === "approved") return "pill pill-safe";
+        return "pill pill-muted";
+      }
+
+      async function submitApproval() {
+        const m = state.modal;
+        if (!m) return;
+        state.modalError = "";
+        try {
+          const updated = await fetchJson("/api/approve", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CapGuard-Token": getToken(),
+            },
+            body: JSON.stringify({
+              package_id: m.packageId,
+              action: m.action,
+              target: m.target,
+              reason: state.modalReason.trim(),
+              confirm_critical: state.modalConfirm,
+            }),
+          });
+          const idx = state.packages.findIndex((p) => p.id === updated.id);
+          if (idx >= 0) state.packages[idx] = updated;
+          state.modal = null;
+          state.modalReason = "";
+          state.modalConfirm = false;
+          await loadAll();
+        } catch (err) {
+          state.modalError = err && err.message ? `${err.error_code || "ERROR"}: ${err.message}` : "Approval failed";
+          render();
+        }
+      }
+
+      function renderPackages() {
+        const q = state.pkgFilter.trim().toLowerCase();
+        const filtered = state.packages
+          .filter((p) => !q || p.id.toLowerCase().includes(q))
+          .filter((p) => {
+            if (state.pkgScope === "direct") return p.direct;
+            if (state.pkgScope === "transitive") return !p.direct;
+            if (state.pkgScope === "review") return p.approval.status !== "approved";
+            return true;
+          })
+          .sort((a, b) => (state.pkgSortAsc ? a.id.localeCompare(b.id) : b.id.localeCompare(a.id)));
+
+        const controls = el(
+          "div",
+          { className: "controls" },
+          el("input", {
+            type: "text",
+            placeholder: "Filter by package name...",
+            value: state.pkgFilter,
+            onInput: (e) => {
+              state.pkgFilter = e.target.value;
+              render();
+            },
+          }),
+          ["all", "direct", "transitive", "review"].map((scope) =>
+            el(
+              "button",
+              {
+                className: `btn ${state.pkgScope === scope ? "active" : ""}`,
+                onClick: () => {
+                  state.pkgScope = scope;
+                  render();
+                },
+              },
+              scope === "review" ? "Needs Review" : scope[0].toUpperCase() + scope.slice(1)
+            )
+          )
+        );
+
+        if (!filtered.length) {
+          return el(
+            "div",
+            null,
+            controls,
+            el(
+              "div",
+              { className: "empty-box mono" },
+              'No packages found in capguard-lock.json. Run "capguard scan" in your project root to generate a baseline.'
+            )
+          );
+        }
+
+        const rows = [];
+        for (const pkg of filtered) {
+          const isOpen = state.expandedPkg === pkg.id;
+          rows.push(
+            el(
+              "tr",
+              {
+                style: "cursor:pointer",
+                onClick: () => {
+                  state.expandedPkg = isOpen ? null : pkg.id;
+                  render();
+                },
+              },
+              el("td", { className: "mono" }, pkg.id),
+              el("td", null, el("span", { className: "pill pill-muted" }, pkg.direct ? "Direct" : "Transitive")),
+              el("td", null, pkg.badges.map((b) => el("span", { className: badgeClass(b) }, b))),
+              el("td", null, el("span", { className: severityClass(pkg.approval.status) }, pkg.approval.status)),
+              el("td", { className: "mono" }, isOpen ? "Hide" : "Inspect")
+            )
+          );
+          if (isOpen) {
+            const c = pkg.capabilities;
+            rows.push(
+              el(
+                "tr",
+                { className: "detail-row" },
+                el(
+                  "td",
+                  { colspan: "5" },
+                  el(
+                    "div",
+                    { className: "kv-grid mono" },
+                    el("div", { style: "color:var(--muted)" }, "fs_read"),
+                    el("div", null, JSON.stringify(c.fs_read)),
+                    el("div", { style: "color:var(--muted)" }, "fs_write"),
+                    el("div", null, JSON.stringify(c.fs_write)),
+                    el("div", { style: "color:var(--muted)" }, "env_read.allow"),
+                    el("div", null, JSON.stringify(c.env_read.allow)),
+                    el("div", { style: "color:var(--muted)" }, "network"),
+                    el("div", null, `${c.network.enabled} ${JSON.stringify(c.network.allow_hosts)}`),
+                    el("div", { style: "color:var(--muted)" }, "subprocess"),
+                    el("div", null, `${c.subprocess.enabled} ${JSON.stringify(c.subprocess.allow_executables)}`),
+                    el("div", { style: "color:var(--muted)" }, "dynamic_code_flags"),
+                    el("div", null, JSON.stringify(pkg.dynamic_code_flags)),
+                    el("div", { style: "color:var(--muted)" }, "approval.reason"),
+                    el("div", null, pkg.approval.reason || "-")
+                  )
+                )
+              )
+            );
+          }
+        }
+
+        return el(
+          "div",
+          null,
+          controls,
+          el(
+            "table",
+            null,
+            el(
+              "thead",
+              null,
+              el(
+                "tr",
+                null,
+                el(
+                  "th",
+                  {
+                    onClick: () => {
+                      state.pkgSortAsc = !state.pkgSortAsc;
+                      render();
+                    },
+                  },
+                  `Package ${state.pkgSortAsc ? "▲" : "▼"}`
+                ),
+                el("th", null, "Dependency"),
+                el("th", null, "Capabilities"),
+                el("th", null, "Status"),
+                el("th", null, "Action")
+              )
+            ),
+            el("tbody", null, rows)
+          )
+        );
+      }
+
+      function renderDiffs() {
+        const d = state.diffs;
+        if (!d || !d.changes || !d.changes.length) {
+          return el(
+            "div",
+            { className: "empty-box mono" },
+            "✓ All clear. No unapproved permission jumps detected against capguard-lock.json."
+          );
+        }
+
+        const header = el(
+          "div",
+          { className: "controls mono" },
+          el(
+            "span",
+            { className: severityClass(d.max_severity) },
+            `${d.summary.unapproved_jumps} unapproved jump(s) · Max Severity: ${d.max_severity} · Exit Code: ${d.has_blocking_jumps ? 2 : 0}`
+          )
+        );
+
+        const cards = d.changes.map((ch) => {
+          const pkgId = `${ch.package_name}@${ch.new_version}`;
+          const lines = [];
+          for (const delta of ch.newly_requested_capabilities) {
+            for (const val of delta.added_values) {
+              const mapAction = {
+                fs_read: "fs_read",
+                fs_write: "fs_write",
+                env_read: "env_read",
+                network_connect: "network",
+                subprocess_exec: "subprocess",
+              }[delta.action];
+              lines.push(
+                el(
+                  "div",
+                  { className: "diff-line mono" },
+                  el("div", null, `+ ${delta.action}   ${val}`),
+                  mapAction
+                    ? el(
+                        "button",
+                        {
+                          className: "btn btn-approve",
+                          onClick: () => {
+                            state.modal = {
+                              packageId: pkgId,
+                              action: mapAction,
+                              target: val,
+                              severity: delta.severity,
+                            };
+                            state.modalReason = "";
+                            state.modalConfirm = false;
+                            state.modalError = "";
+                            render();
+                          },
+                        },
+                        "Approve"
+                      )
+                    : el("span", { className: "pill pill-muted" }, "audit only")
+                )
+              );
+            }
+          }
+          for (const flag of ch.new_dynamic_code_flags || []) {
+            lines.push(
+              el(
+                "div",
+                { className: "diff-line mono" },
+                el("div", null, `+ dynamic_code   ${flag}`),
+                el("span", { className: "pill pill-muted" }, "flag — audit only")
+              )
+            );
+          }
+
+          return el(
+            "div",
+            { className: "diff-card" },
+            el(
+              "div",
+              { className: "diff-header mono" },
+              el(
+                "div",
+                null,
+                `${ch.package_name}   ${ch.previous_version || "new"} -> ${ch.new_version} `,
+                ch.transitive_escalation ? el("span", { className: "pill pill-crit" }, "TRANSITIVE ESCALATION") : null
+              ),
+              el("span", { className: severityClass(ch.severity) }, ch.severity)
+            ),
+            lines
+          );
+        });
+
+        return el("div", null, header, cards);
+      }
+
+      function renderAlerts() {
+        const pkgQ = state.alertPkgFilter.trim().toLowerCase();
+        const filtered = state.alerts.filter((ev) => {
+          if (state.alertDecision !== "all" && ev.decision !== state.alertDecision) return false;
+          if (pkgQ && !(ev.package || "").toLowerCase().includes(pkgQ)) return false;
+          return true;
+        });
+
+        const controls = el(
+          "div",
+          { className: "controls" },
+          ["all", "block", "warn", "allow"].map((dec) =>
+            el(
+              "button",
+              {
+                className: `btn ${state.alertDecision === dec ? "active" : ""}`,
+                onClick: () => {
+                  state.alertDecision = dec;
+                  render();
+                },
+              },
+              dec.toUpperCase()
+            )
+          ),
+          el("input", {
+            type: "text",
+            placeholder: "Filter package...",
+            value: state.alertPkgFilter,
+            onInput: (e) => {
+              state.alertPkgFilter = e.target.value;
+              render();
+            },
+          }),
+          el(
+            "button",
+            {
+              className: "btn",
+              onClick: () => {
+                state.paused = !state.paused;
+                render();
+              },
+            },
+            state.paused ? "Resume Stream" : "Pause Stream"
+          )
+        );
+
+        if (!filtered.length) {
+          return el("div", null, controls, el("div", { className: "empty-box mono" }, "No audit events recorded yet."));
+        }
+
+        const rows = [];
+        for (const ev of filtered) {
+          const isOpen = state.expandedAlert === ev.event_id;
+          rows.push(
+            el(
+              "tr",
+              {
+                className: "mono",
+                style: "cursor:pointer",
+                onClick: () => {
+                  state.expandedAlert = isOpen ? null : ev.event_id;
+                  render();
+                },
+              },
+              el("td", { title: ev.timestamp_utc }, (ev.timestamp_utc || "").slice(11)),
+              el("td", null, ev.mode),
+              el("td", null, ev.layer),
+              el("td", null, ev.package),
+              el("td", null, ev.action),
+              el("td", null, ev.target),
+              el("td", null, el("span", { className: severityClass(ev.decision) }, (ev.decision || "").toUpperCase()))
+            )
+          );
+          if (isOpen) {
+            const stackText = (ev.stack_summary || [])
+              .map((f) => `${f.file}:${f.line} in ${f.function}()`)
+              .join("\n") || "(no stack frames)";
+            rows.push(
+              el(
+                "tr",
+                { className: "detail-row" },
+                el(
+                  "td",
+                  { colspan: "7" },
+                  el(
+                    "div",
+                    { className: "mono", style: "white-space:pre-wrap;font-size:12px" },
+                    `rule_matched: ${ev.rule_matched || "default-deny"}\n${stackText}`
+                  )
+                )
+              )
+            );
+          }
+        }
+
+        return el(
+          "div",
+          null,
+          controls,
+          el(
+            "table",
+            null,
+            el(
+              "thead",
+              null,
+              el(
+                "tr",
+                null,
+                el("th", null, "Timestamp (UTC)"),
+                el("th", null, "Mode"),
+                el("th", null, "Layer"),
+                el("th", null, "Package"),
+                el("th", null, "Action"),
+                el("th", null, "Target"),
+                el("th", null, "Decision")
+              )
+            ),
+            el("tbody", null, rows)
+          )
+        );
+      }
+
+      function renderModal() {
+        const m = state.modal;
+        if (!m) return null;
+        const canSubmit = state.modalReason.trim().length > 0 && state.modalConfirm;
+        return el(
+          "div",
+          { className: "modal-backdrop" },
+          el(
+            "div",
+            { className: "modal" },
+            el(
+              "div",
+              { className: "modal-header" },
+              el("span", null, "Confirm Scoped Permission Approval"),
+              el("span", { className: severityClass(m.severity) }, m.severity)
+            ),
+            state.modalError ? el("div", { className: "error-banner" }, state.modalError) : null,
+            el(
+              "div",
+              { className: "kv-grid mono", style: "margin-bottom:12px" },
+              el("div", { style: "color:var(--muted)" }, "Package"),
+              el("div", null, m.packageId),
+              el("div", { style: "color:var(--muted)" }, "Action"),
+              el("div", null, m.action),
+              el("div", { style: "color:var(--muted)" }, "Target"),
+              el("div", null, m.target)
+            ),
+            el("div", { style: "margin-bottom:6px" }, "Note / Reason (required):"),
+            el("textarea", {
+              rows: "2",
+              style: "width:100%;margin-bottom:10px",
+              value: state.modalReason,
+              onInput: (e) => {
+                state.modalReason = e.target.value;
+                render();
+              },
+            }),
+            el(
+              "label",
+              { style: "display:flex;gap:8px;align-items:center;margin-bottom:12px;cursor:pointer" },
+              el("input", {
+                type: "checkbox",
+                checked: state.modalConfirm,
+                onChange: (e) => {
+                  state.modalConfirm = e.target.checked;
+                  render();
+                },
+              }),
+              el("span", null, `Confirm scoped grant for ${m.packageId} (${m.action} ${m.target})`)
+            ),
+            el(
+              "div",
+              { style: "display:flex;justify-content:flex-end;gap:8px" },
+              el(
+                "button",
+                {
+                  className: "btn",
+                  onClick: () => {
+                    state.modal = null;
+                    render();
+                  },
+                },
+                "Cancel"
+              ),
+              el(
+                "button",
+                {
+                  className: "btn btn-approve",
+                  disabled: !canSubmit,
+                  onClick: submitApproval,
+                },
+                "Approve Scoped Rule"
+              )
+            )
+          )
+        );
+      }
+
+      function render() {
+        const root = document.getElementById("root");
+        const jumpCount = state.diffs && state.diffs.summary ? state.diffs.summary.unapproved_jumps : 0;
+        const posture = state.posture;
+        const postureClass = posture && posture.landlock_active ? "pill pill-safe" : "pill pill-warn";
+        const postureLabel = posture ? posture.label : "Checking OS posture...";
+        const sseDot = state.sseStatus === "connected" ? "●" : "○";
+
+        const topbar = el(
+          "header",
+          { className: "topbar" },
+          el(
+            "div",
+            { className: "topbar-left" },
+            el("span", { className: "brand mono" }, "CapGuard"),
+            el(
+              "nav",
+              { className: "tabs" },
+              el(
+                "button",
+                {
+                  className: `tab ${state.view === "packages" ? "active" : ""}`,
+                  onClick: () => { state.view = "packages"; render(); },
+                },
+                `Packages (${state.packages.length})`
+              ),
+              el(
+                "button",
+                {
+                  className: `tab ${state.view === "diffs" ? "active" : ""}`,
+                  onClick: () => { state.view = "diffs"; render(); },
+                },
+                "Permission Diffs ",
+                jumpCount > 0 ? el("span", { className: "pill pill-crit" }, String(jumpCount)) : null
+              ),
+              el(
+                "button",
+                {
+                  className: `tab ${state.view === "alerts" ? "active" : ""}`,
+                  onClick: () => { state.view = "alerts"; render(); },
+                },
+                `Live Alerts ${sseDot}`
+              )
+            )
+          ),
+          el("span", { className: postureClass, title: "Runtime OS security posture" }, postureLabel)
+        );
+
+        let body;
+        if (state.view === "packages") body = renderPackages();
+        else if (state.view === "diffs") body = renderDiffs();
+        else body = renderAlerts();
+
+        root.replaceChildren(topbar, el("main", { className: "main" }, body), renderModal());
+      }
+
+      loadAll();
+      connectSse();
+    })();
+  </script>
+</body>
+</html>
