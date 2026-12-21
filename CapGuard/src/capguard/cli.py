@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -32,6 +35,8 @@ from capguard.policy import (
 )
 from capguard.sandbox.probe import probe_host
 from capguard.scanner import DiscoveredPackage, scan_project
+from capguard.store.jsonl_store import open_log_fd
+from capguard.watchdog.hook import RunMode
 
 app = typer.Typer(
     name="capguard",
@@ -240,3 +245,105 @@ def approve(
     if symlink_warning:
         typer.echo(f"capguard approve: warning: {symlink_warning}", err=True)
     typer.echo(f"capguard approve: granted {action}({target}) for {package_id}")
+
+
+@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def run(
+    ctx: typer.Context,
+    learn: Annotated[bool, typer.Option("--learn", help="Discovery mode (allow + log).")] = False,
+    warn: Annotated[bool, typer.Option("--warn", help="Warn mode (allow + warn).")] = False,
+    enforce: Annotated[
+        bool, typer.Option("--enforce", help="Enforce mode (block + log, default).")
+    ] = False,
+    strict_os: Annotated[
+        bool, typer.Option("--strict-os", help="Abort with exit 3 if Linux Landlock unavailable.")
+    ] = False,
+    lock: Annotated[
+        Path, typer.Option("--lock", help="Path to capguard-lock.json.")
+    ] = Path("capguard-lock.json"),
+    log: Annotated[
+        Path, typer.Option("--log", help="Path to append-only JSONL event log.")
+    ] = Path(".capguard/events.jsonl"),
+    workspace: Annotated[
+        Path, typer.Option("--path", help="Workspace root directory.")
+    ] = Path("."),
+) -> None:
+    """Run a target command under CapGuard watchdog (and Landlock on Linux)."""
+    selected = [m for flag, m in ((learn, "learn"), (warn, "warn"), (enforce, "enforce")) if flag]
+    if len(selected) > 1:
+        typer.echo("capguard run: specify at most one of --learn, --warn, --enforce", err=True)
+        raise typer.Exit(code=1)
+    mode: RunMode = selected[0] if selected else "enforce"  # type: ignore[assignment]
+
+    cmd = list(ctx.args)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        typer.echo("capguard run: missing target command after '--'", err=True)
+        raise typer.Exit(code=1)
+
+    lock_resolved = lock.resolve()
+    if not lock_resolved.is_file():
+        typer.echo(f"capguard run: lockfile not found: {lock_resolved}", err=True)
+        raise typer.Exit(code=1)
+    try:
+        parse_lockfile(lock_resolved.read_text(encoding="utf-8"))
+    except SchemaValidationError as exc:
+        typer.echo(f"capguard run: invalid lockfile {lock_resolved}: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    host = probe_host()
+    if not host.landlock_available:
+        if strict_os:
+            typer.echo(
+                f"capguard run: --strict-os aborted; Linux Landlock unavailable "
+                f"({host.os_name}: {host.landlock_reason})",
+                err=True,
+            )
+            raise typer.Exit(code=3)
+        typer.echo(
+            f"WARNING: Linux kernel wall unavailable on {host.os_name} "
+            f"({host.landlock_reason}). Running app-level attribution/blocking ONLY.",
+            err=True,
+        )
+
+    log_path_resolved = log.resolve()
+    log_fd = open_log_fd(log_path_resolved)
+    preload_dir = Path(__file__).resolve().parent / "watchdog" / "_preload"
+    src_dir = Path(__file__).resolve().parent.parent
+
+    child_env = os.environ.copy()
+    existing_pp = child_env.get("PYTHONPATH", "")
+    pp_parts = [str(preload_dir), str(src_dir)]
+    if existing_pp:
+        pp_parts.append(existing_pp)
+    child_env["PYTHONPATH"] = os.pathsep.join(pp_parts)
+    child_env["CAPGUARD_LOCKFILE"] = str(lock_resolved)
+    child_env["CAPGUARD_MODE"] = mode
+    child_env["CAPGUARD_WORKSPACE_ROOT"] = str(workspace.resolve())
+    child_env["CAPGUARD_LOG_FD"] = str(log_fd)
+    child_env["CAPGUARD_LOG_PATH"] = str(log_path_resolved)
+
+    # Resolve 'python' to current interpreter so .venv packages/hooks are preserved
+    if cmd[0] in {"python", "python3"}:
+        cmd[0] = sys.executable
+
+    popen_kwargs: dict[str, object] = {"env": child_env}
+    if os.name == "nt":
+        popen_kwargs["close_fds"] = False
+    else:
+        popen_kwargs["pass_fds"] = (log_fd,)
+
+    try:
+        proc = subprocess.run(cmd, **popen_kwargs)  # type: ignore[arg-type]
+    finally:
+        try:
+            os.close(log_fd)
+        except OSError:
+            pass
+
+    raise typer.Exit(code=proc.returncode)
+
+
+if __name__ == "__main__":
+    app()
