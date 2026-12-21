@@ -7,7 +7,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from capguard.policy.models import ApprovalInfo, Lockfile, PackageEntry, parse_lockfile
+from capguard.policy.models import (
+    ApprovalInfo,
+    Capabilities,
+    Lockfile,
+    PackageEntry,
+    parse_lockfile,
+)
 from capguard.policy.rules import classify_env_key, classify_fs_target
 from capguard.policy.serializer import normalize_lockfile, normalize_posix_path, serialize_lockfile
 
@@ -28,13 +34,38 @@ class CriticalConfirmationError(ApprovalError):
     """Raised when approving a CRITICAL capability without --confirm-critical."""
 
 
+def authorized_capabilities(entry: PackageEntry) -> Capabilities:
+    """Project a v1 scan onto effective grants without modifying the scan."""
+    if entry.approval.status == "approved" and entry.approval.approved_at:
+        return entry.capabilities
+    caps = entry.capabilities.model_copy(deep=True)
+    baseline = entry.approval.status == "auto-baseline"
+    caps.fs_read = [
+        path for path in caps.fs_read if baseline and classify_fs_target(path) in {"LOW", "MEDIUM"}
+    ]
+    caps.fs_write = [
+        path
+        for path in caps.fs_write
+        if baseline and classify_fs_target(path, is_write=True) == "LOW"
+    ]
+    caps.env_read.allow = [
+        key for key in caps.env_read.allow if baseline and classify_env_key(key) == "MEDIUM"
+    ]
+    caps.env_read.deny_sensitive = True
+    caps.network.enabled = False
+    caps.network.allow_hosts = []
+    caps.subprocess.enabled = False
+    caps.subprocess.allow_executables = []
+    return caps
+
+
 def _validate_target_not_wildcard(target: str) -> None:
     stripped = target.strip()
     if not stripped:
         raise ApprovalError("approval target must be non-empty")
     if stripped.lower() in FORBIDDEN_WILDCARDS or stripped in {"/*", "\\", "\\*"}:
         raise WildcardApprovalError(f"wildcard or global target is forbidden: {target!r}")
-    if "*" in stripped and stripped.replace("*", "").replace("/", "").replace(".", "") == "":
+    if any(char in stripped for char in "*?[]"):
         raise WildcardApprovalError(f"wildcard-only target is forbidden: {target!r}")
 
 
@@ -104,6 +135,10 @@ def approve_rule(
         )
 
     entry = lockfile.packages[package_id]
+    if entry.approval.status == "blocked":
+        raise ApprovalError("Cannot grant permissions to a blocked package")
+    # Never promote unrelated scanner observations on the first scoped approval.
+    entry.capabilities = authorized_capabilities(entry)
     caps = entry.capabilities
 
     if action == "fs_read" and normalized_target not in caps.fs_read:

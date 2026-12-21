@@ -31,6 +31,13 @@ def bootstrap_from_env() -> None:
     raw_mode = os.environ.get("CAPGUARD_MODE", "enforce")
     mode: RunMode = raw_mode if raw_mode in {"learn", "warn", "enforce"} else "enforce"
     ws_root = Path(os.environ.get("CAPGUARD_WORKSPACE_ROOT", ".")).resolve()
-    emitter = JsonlEventEmitter.from_env("CAPGUARD_LOG_FD")
+    try:
+        emitter = JsonlEventEmitter.from_env("CAPGUARD_LOG_FD")
+    except (OSError, ValueError):
+        emitter = None
+    if emitter is None:
+        # sitecustomize must terminate startup rather than return without hooks.
+        print("capguard: audit log unavailable", file=sys.stderr)
+        sys.exit(1)
 
     install_hooks(policy=policy, mode=mode, workspace_root=ws_root, emitter=emitter)

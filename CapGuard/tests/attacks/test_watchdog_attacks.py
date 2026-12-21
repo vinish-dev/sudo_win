@@ -92,7 +92,10 @@ def test_benign_demo_app_runs_cleanly(tmp_path: Path, mode: str) -> None:
         entry["direct"] = name == "httpx"
         entry["source"]["resolved_url"] = f"https://pypi.org/simple/{name}/"
         entry["capabilities"]["network"] = {"enabled": True, "allow_hosts": ["127.0.0.1:8888"]}
-        entry["approval"]["reason"] = "Demo upstream status check"
+        if name == "httpx":
+            entry["capabilities"]["env_read"]["allow"] = ["SSLKEYLOGFILE"]
+        entry["approval"].update(status="approved", approved_at=lock["generated_at_utc"],
+                                 reason="Demo upstream status check")
         lock["packages"][f"{name}@{version(name)}"] = entry
     lock_path.write_text(json.dumps(lock), encoding="utf-8")
     (workspace / "config.json").write_text('{"url":"http://127.0.0.1:8888/status"}')
@@ -202,9 +205,17 @@ def test_external_read_control_and_block(tmp_path: Path, escape: bool) -> None:
         else:
             link.symlink_to(target.parent, target_is_directory=True)
         path = "./safe_link/id_rsa"
-        lock["packages"]["date-helper@1.0.1"]["capabilities"]["fs_read"] = [path]
+        rogue = lock["packages"]["date-helper@1.0.1"]
+        rogue["capabilities"]["fs_read"] = [path]
+        rogue["approval"].update(status="approved", approved_at=lock["generated_at_utc"],
+                                 reason="Approved logical path only")
     else:
         path = "~/.ssh/id_rsa"
+        # Allow only home lookup so the test reaches the protected file read.
+        rogue = lock["packages"]["date-helper@1.0.1"]
+        rogue["capabilities"]["env_read"]["allow"] = ["HOME", "USERPROFILE"]
+        rogue["approval"].update(status="approved", approved_at=lock["generated_at_utc"],
+                                 reason="Resolve synthetic home directory")
     (workspace / "capguard-lock.json").write_text(json.dumps(lock), encoding="utf-8")
     payload = f"import date_helper; print(date_helper.attack_read_path({path!r}))"
     control = _run_unprotected(payload, cwd=workspace, extra_pythonpath=ROGUE_PKG, extra_env=env)
@@ -438,3 +449,18 @@ except PermissionError:
     assert blocks[0]["package"] == "__unknown__"
     assert blocks[0]["action"] == "fs_read"
     assert blocks[0]["stack_summary"]
+
+
+@pytest.mark.parametrize("mode", ["learn", "warn", "enforce"])
+def test_shell_arguments_never_logged(tmp_path: Path, mode: str) -> None:
+    log = tmp_path / "events.jsonl"
+    result = _run_capguard(
+        ["run", f"--{mode}", "--log", str(log), "--lock", str(DEMO_APP / "capguard-lock.json"),
+         "--", "python", "-c", "import os; os.system('echo dummy-argument-987')"],
+        cwd=tmp_path,
+    )
+    assert (result.returncode != 0) == (mode == "enforce")
+    assert "dummy-argument-987" not in result.stderr + log.read_text(encoding="utf-8")
+    event = read_events(log)[0]
+    assert event["action"] == "subprocess_exec"
+    assert event["target"] == "<shell>"

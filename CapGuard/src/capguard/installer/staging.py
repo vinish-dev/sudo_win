@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import tomllib
 import zipfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from email.parser import BytesHeaderParser
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO
@@ -27,11 +27,11 @@ from packaging.version import Version
 from capguard.policy import DiffReport, diff_policies, parse_lockfile
 from capguard.scan_lock import build_lockfile
 from capguard.scanner import (
-    CandidateCapabilities,
     DiscoveredPackage,
     scan_package,
     scan_python_source,
 )
+from capguard.scanner.env_scanner import read_direct_dependencies
 
 _MAX_BYTES = 256 * 1024 * 1024
 _MAX_FILES = 10000
@@ -245,20 +245,25 @@ def stage_and_check(pkg_spec: str, lock_path: Path) -> InstallPlan:
         previous = [key for key in baseline.packages if key.split("@")[0] == name]
         if any(baseline.packages[key].approval.status == "blocked" for key in previous):
             raise InstallError("Package blocked by policy")
+        project = lock_path.parent
+        direct = name in read_direct_dependencies(project)
+        if not any((project / file).is_file() for file in ("pyproject.toml", "requirements.txt")):
+            if package_id in baseline.packages:
+                direct = baseline.packages[package_id].direct
+            elif previous:
+                direct = all(baseline.packages[key].direct for key in previous)
         package = DiscoveredPackage(
-            package_id, name, version, True, "pypi", archive.name, f"sha256-{digest}", caps
+            package_id, name, version, direct, "pypi", archive.name, f"sha256-{digest}", caps
         )
-        candidate = build_lockfile(lock_path.parent, {package_id: package})
+        candidate = build_lockfile(project, {package_id: package})
+        # Staging one artifact is not evidence that other versions were removed.
+        if len(previous) == 1 and package_id not in previous:
+            replaced = previous[0]
+        else:
+            replaced = None
         for key, entry in baseline.packages.items():
-            if key not in previous:
+            if key not in {package_id, replaced}:
                 candidate.packages[key] = entry
-        # Drop version-specific grants only in this in-memory comparison.
-        for key in previous:
-            if key != package_id and baseline.packages[key].approval.status == "approved":
-                empty = replace(package, capabilities=CandidateCapabilities())
-                baseline.packages[key] = build_lockfile(lock_path.parent, {key: empty}).packages[
-                    key
-                ]
         report = diff_policies(baseline, candidate)
         return InstallPlan(
             package_id, archive, digest, sorted(caps.install_scripts_detected), report, temp
