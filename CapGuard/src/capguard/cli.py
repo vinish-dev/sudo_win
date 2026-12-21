@@ -30,6 +30,7 @@ from capguard.sandbox.probe import probe_host
 from capguard.scan_lock import build_lockfile
 from capguard.scanner import scan_project
 from capguard.store.jsonl_store import open_log_fd
+from capguard.ui.server import run_server
 from capguard.watchdog.hook import RunMode
 
 app = typer.Typer(
@@ -343,6 +344,33 @@ def run(
             pass
 
     raise typer.Exit(code=proc.returncode)
+
+
+@app.command()
+def ui(
+    port: Annotated[int, typer.Option("--port", help="Loopback port (127.0.0.1 only).")] = 7700,
+    host: Annotated[
+        str, typer.Option("--host", help="Bind address (must remain 127.0.0.1).")
+    ] = "127.0.0.1",
+    path: Annotated[Path, typer.Option("--path", help="Project root directory.")] = Path("."),
+    lock: Annotated[
+        Path, typer.Option("--lock", help="Path to capguard-lock.json.")
+    ] = Path("capguard-lock.json"),
+    log: Annotated[
+        Path, typer.Option("--log", help="Path to append-only JSONL event log.")
+    ] = Path(".capguard/events.jsonl"),
+) -> None:
+    """Start the hardened 127.0.0.1 local dashboard and print the one-time token URL."""
+    if host != "127.0.0.1":
+        typer.echo("capguard ui: binding to non-loopback address is forbidden", err=True)
+        raise typer.Exit(code=1)
+    run_server(
+        host=host,
+        port=port,
+        workspace_root=path.resolve(),
+        lock_path=lock.resolve(),
+        log_path=log.resolve(),
+    )
 
 
 if __name__ == "__main__":
