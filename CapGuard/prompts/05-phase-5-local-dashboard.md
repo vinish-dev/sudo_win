@@ -8,7 +8,7 @@ Read `AGENTS.md`, `.agents/rules/dashboard-ui.md`, `docs/IMPLEMENTATION_PLAN.md`
 
 Execute **Phase 5 ONLY**:
 
-1. Build FastAPI local backend (`src/capguard/ui/server.py`, `security.py`, `routes.py`):
+1. Add `fastapi` and `uvicorn` to `pyproject.toml` core dependencies (and install into the project `.venv`, never the system environment), then build FastAPI local backend (`src/capguard/ui/server.py`, `security.py`, `routes.py`):
    - Hard-bind strictly to `127.0.0.1` (refuse `0.0.0.0`).
    - Generate random 256-bit `X-CapGuard-Token` per session; enforce constant-time validation (`401`) on `POST /api/approve`.
    - Enforce strict `Host` (`127.0.0.1:<port>` / `localhost:<port>`) and `Origin` validation (`403` on mismatch).
