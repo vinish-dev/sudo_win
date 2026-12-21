@@ -17,6 +17,8 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
+    "fastapi>=0.115",
+    "python-dotenv>=1.0",
 ]
 
 [project.scripts]
