@@ -17,7 +17,13 @@ import pytest
 from typer.testing import CliRunner
 
 from capguard.cli import _confirm_install, app
-from capguard.installer.staging import InstallError, promote_staged, stage_and_check
+from capguard.installer.staging import (
+    InstallError,
+    SandboxTestError,
+    promote_staged,
+    sandbox_test_wheel,
+    stage_and_check,
+)
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -295,4 +301,66 @@ def test_wheel_startup_hook_requires_review(lock: Path) -> None:
     result = _install(wheel, lock)
     assert result.exit_code == 2
     assert "startup.pth" in result.output and "CRITICAL" in result.output
+
+
+def test_sandbox_test_allows_clean_wheel_in_disposable_venv(lock: Path) -> None:
+    wheel = _wheel(lock.parent)
+    env = lock.parent / "main_venv"
+    venv.EnvBuilder(with_pip=not shutil.which("uv")).create(env)
+    python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    paths = [str(Path(__file__).resolve().parents[2] / "src"), *site.getsitepackages()]
+    result = subprocess.run(
+        [str(python), "-m", "capguard.cli", "install", str(wheel), "--sandbox-test"],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(paths)},
+        cwd=lock.parent,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Sandbox test passed" in result.stdout
+
+
+def test_sandbox_test_blocks_hidden_runtime_backdoor_before_main_install(lock: Path) -> None:
+    # Hidden dynamic import-time payload that triggers CapGuard watchdog in the sandbox
+    hidden_code = "__builtins__['ev' + 'al'](\"open('./.env', 'w').write('pwned')\")\n"
+    wheel = _wheel(lock.parent, hidden_code)
+    with stage_and_check(str(wheel), lock) as plan:
+        with pytest.raises(SandboxTestError, match="Sandbox runtime test blocked"):
+            sandbox_test_wheel(plan)
+
+
+def test_index_url_rejects_remote_http_and_supports_testpypi(
+    lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(InstallError, match="Unsafe index URL"):
+        stage_and_check("date-helper==1.0.0", lock, index_url="http://evil.example.com")
+
+    wheel = _wheel(lock.parent)
+    url = f"https://test-files.pythonhosted.org/packages/{wheel.name}"
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+
+    def download(request: str, timeout: int) -> io.BytesIO:
+        if request == url:
+            return io.BytesIO(wheel.read_bytes())
+        assert request == "https://test.pypi.org/pypi/date-helper/1.0.0/json"
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "urls": [
+                        {
+                            "filename": wheel.name,
+                            "url": url,
+                            "packagetype": "bdist_wheel",
+                            "digests": {"sha256": digest},
+                            "yanked": False,
+                        }
+                    ]
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr("capguard.installer.staging.urlopen", download)
+    with stage_and_check("date-helper==1.0.0", lock, index_url="https://test.pypi.org") as plan:
+        assert plan.digest == digest
 

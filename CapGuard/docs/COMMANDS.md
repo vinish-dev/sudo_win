@@ -64,10 +64,12 @@ Downloads or reads a local `.whl`/`.tar.gz`/`.zip` into an isolated temp directo
 
 **Options:**
 * `--lock PATH` — Existing lockfile path (default: `capguard-lock.json`)
+* `--index-url URL` — Optional PyPI-compatible index (e.g. `https://test.pypi.org` or loopback `http://127.0.0.1:<port>`)
+* `--sandbox-test` — Test-import the wheel in an isolated disposable sandbox venv (with zero access to your main project) under `capguard run --enforce` before allowing `pip` to install
 
 ```bash
-capguard install ./dist/my_pkg-1.0.0-py3-none-any.whl --lock capguard-lock.json
-capguard install requests==2.32.3 --lock capguard-lock.json
+capguard install ./dist/my_pkg-1.0.0-py3-none-any.whl --lock capguard-lock.json --sandbox-test
+capguard install my-pkg==1.0.0 --index-url https://test.pypi.org --sandbox-test --lock capguard-lock.json
 ```
 
 ---

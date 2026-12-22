@@ -6,17 +6,20 @@ import json
 import ntpath
 import os
 import shutil
+import site
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import tomllib
+import venv
 import zipfile
 from dataclasses import dataclass, replace
 from email.parser import BytesHeaderParser
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO
+from urllib.parse import urlparse
 from urllib.request import urlopen
 
 from packaging.requirements import Requirement
@@ -32,6 +35,7 @@ from capguard.scanner import (
     scan_package,
     scan_python_source,
 )
+from capguard.store.jsonl_store import read_events
 
 _MAX_BYTES = 256 * 1024 * 1024
 _MAX_FILES = 10000
@@ -39,6 +43,10 @@ _MAX_FILES = 10000
 
 class InstallError(ValueError):
     """The candidate cannot be safely inspected or installed."""
+
+
+class SandboxTestError(InstallError):
+    """Raised when a staged wheel fails isolated sandbox runtime verification."""
 
 
 def _copy(source: BinaryIO, destination: Path, remaining: int) -> int:
@@ -114,7 +122,30 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _fetch(spec: str, directory: Path) -> Path:
+def _validate_index_url(index_url: str | None) -> tuple[str, tuple[str, ...]]:
+    if not index_url:
+        return "https://pypi.org", ("https://files.pythonhosted.org/",)
+    clean = index_url.strip().rstrip("/")
+    if clean.endswith("/simple"):
+        clean = clean[: -len("/simple")]
+    parsed = urlparse(clean)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https" and host:
+        pass
+    elif parsed.scheme == "http" and host in {"127.0.0.1", "localhost"}:
+        pass
+    else:
+        raise InstallError(f"Unsafe index URL (require https or loopback http): {index_url!r}")
+    base = f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
+    allowed_prefixes = (
+        f"{parsed.scheme}://{parsed.netloc}/",
+        "https://files.pythonhosted.org/",
+        "https://test-files.pythonhosted.org/",
+    )
+    return base, allowed_prefixes
+
+
+def _fetch(spec: str, directory: Path, *, index_url: str | None = None) -> Path:
     local = Path(spec)
     if local.is_file():
         if not local.name.endswith((".whl", ".zip", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar")):
@@ -136,7 +167,8 @@ def _fetch(spec: str, directory: Path) -> Path:
         raise InstallError("Use a local archive, package name or name==version")
     name = canonicalize_name(req.name)
     pin = f"/{Version(pins[0].version)}" if pins else ""
-    with urlopen(f"https://pypi.org/pypi/{name}{pin}/json", timeout=30) as response:
+    base_url, allowed_prefixes = _validate_index_url(index_url)
+    with urlopen(f"{base_url}/pypi/{name}{pin}/json", timeout=30) as response:
         release = json.load(response)
     tags = set(sys_tags())
     for file in sorted(release["urls"], key=lambda f: f["packagetype"] != "bdist_wheel"):
@@ -144,7 +176,7 @@ def _fetch(spec: str, directory: Path) -> Path:
         if (
             file["yanked"]
             or "/" in filename
-            or not file["url"].startswith("https://files.pythonhosted.org/")
+            or not file["url"].startswith(allowed_prefixes)
         ):
             continue
         if filename.endswith(".whl"):
@@ -201,14 +233,19 @@ class InstallPlan:
         self.temporary.cleanup()
 
 
-def stage_and_check(pkg_spec: str, lock_path: Path) -> InstallPlan:
+def stage_and_check(
+    pkg_spec: str,
+    lock_path: Path,
+    *,
+    index_url: str | None = None,
+) -> InstallPlan:
     baseline = parse_lockfile(lock_path.read_text(encoding="utf-8"))
     if baseline.ecosystem != "python":
         raise InstallError("Expected a Python lockfile")
     temp = tempfile.TemporaryDirectory(prefix="capguard-")
     try:
         directory = Path(temp.name).resolve()
-        archive = _fetch(pkg_spec, directory)
+        archive = _fetch(pkg_spec, directory, index_url=index_url)
         root = directory / "unpacked"
         root.mkdir()
         _extract(archive, root)
@@ -323,3 +360,113 @@ def promote_staged(plan: InstallPlan, approved: bool) -> int:
             "Wheel installation failed; check compatibility and uv or pip availability"
         )
     return 0
+
+
+def _wheel_top_level_modules(wheel_path: Path) -> list[str]:
+    modules: set[str] = set()
+    with zipfile.ZipFile(wheel_path) as bundle:
+        for name in bundle.namelist():
+            if name.endswith(".dist-info/top_level.txt"):
+                raw = bundle.read(name).decode("utf-8", errors="replace")
+                for line in raw.splitlines():
+                    clean = line.strip()
+                    if clean and clean.isidentifier():
+                        modules.add(clean)
+        if not modules:
+            for name in bundle.namelist():
+                top = name.split("/", 1)[0]
+                if top.endswith(".dist-info") or top.endswith(".data"):
+                    continue
+                mod = top[:-3] if top.endswith(".py") else top
+                if mod and mod.isidentifier():
+                    modules.add(mod)
+    return sorted(modules)
+
+
+def sandbox_test_wheel(plan: InstallPlan) -> None:
+    """Test-import a staged wheel in an isolated disposable venv under CapGuard enforcement."""
+    if plan.archive.suffix != ".whl":
+        raise InstallError("Only wheel archives can be sandbox-tested")
+    if _digest(plan.archive) != plan.digest:
+        raise InstallError("Staged wheel changed after inspection")
+
+    modules = _wheel_top_level_modules(plan.archive)
+    if not modules:
+        return
+
+    with tempfile.TemporaryDirectory(prefix="capguard-sandbox-") as tmp_dir:
+        sb_dir = Path(tmp_dir).resolve()
+        sb_venv = sb_dir / "venv"
+        venv.EnvBuilder(with_pip=not shutil.which("uv")).create(sb_venv)
+        sb_python = sb_venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.upper().startswith(("UV_", "PIP_", "PYTHON"))
+        }
+        clean_env["PIP_CONFIG_FILE"] = os.devnull
+
+        uv = shutil.which("uv")
+        if uv:
+            install_cmd = [
+                uv, "pip", "install", "--python", str(sb_python),
+                "--no-config", "--offline", "--no-cache", "--no-build",
+                "--no-deps", "--no-index", str(plan.archive),
+            ]
+        else:
+            install_cmd = [
+                str(sb_python), "-I", "-m", "pip", "install",
+                "--disable-pip-version-check", "--no-input", "--no-cache-dir",
+                "--only-binary=:all:", "--no-deps", "--no-index", str(plan.archive),
+            ]
+        inst = subprocess.run(
+            install_cmd, cwd=sb_dir, env=clean_env, capture_output=True, stdin=subprocess.DEVNULL
+        )
+        if inst.returncode:
+            raise SandboxTestError("Failed to install wheel into isolated sandbox")
+
+        sb_lock = sb_dir / "capguard-lock.json"
+        sb_lock.write_text(
+            json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "generated_at_utc": "2026-12-20T00:00:00.000Z",
+                    "ecosystem": "python",
+                    "project_root_hash": "sha256-" + ("0" * 64),
+                    "packages": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        sb_log = sb_dir / "events.jsonl"
+        import_stmt = "; ".join(f"import {m}" for m in modules)
+        (sb_dir / "probe_import.py").write_text(f"{import_stmt}\n", encoding="utf-8")
+
+        capguard_src = str(Path(__file__).resolve().parents[2])
+        runner_env = clean_env.copy()
+        extra_paths = [capguard_src, *site.getsitepackages(), *sys.path]
+        if os.environ.get("PYTHONPATH"):
+            extra_paths.extend(os.environ["PYTHONPATH"].split(os.pathsep))
+        runner_env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(p for p in extra_paths if p))
+
+        probe = subprocess.run(
+            [
+                sys.executable, "-m", "capguard.cli", "run", "--enforce",
+                "--lock", str(sb_lock), "--log", str(sb_log), "--path", str(sb_dir),
+                "--", str(sb_python), "-m", "probe_import",
+            ],
+            cwd=sb_dir,
+            env=runner_env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        blocks = [ev for ev in read_events(sb_log) if ev.get("decision") == "block"]
+        if probe.returncode != 0 or blocks:
+            detail = (
+                f"{blocks[0]['action']} on {blocks[0]['target']}"
+                if blocks
+                else (probe.stderr.strip().splitlines()[-1] if probe.stderr.strip() else "failed")
+            )
+            raise SandboxTestError(f"Sandbox runtime test blocked {plan.package_id}: {detail}")

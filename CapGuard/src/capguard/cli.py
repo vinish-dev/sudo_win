@@ -13,7 +13,14 @@ from typing import Annotated
 
 import typer
 
-from capguard.installer.staging import InstallError, InstallPlan, promote_staged, stage_and_check
+from capguard.installer.staging import (
+    InstallError,
+    InstallPlan,
+    SandboxTestError,
+    promote_staged,
+    sandbox_test_wheel,
+    stage_and_check,
+)
 from capguard.policy import (
     ApprovalAction,
     ApprovalError,
@@ -122,10 +129,21 @@ def diff(
 def install(
     pkg_spec: Annotated[str, typer.Argument(help="Local archive, PyPI name or name==version.")],
     lock: Annotated[Path, typer.Option("--lock")] = Path("capguard-lock.json"),
+    index_url: Annotated[
+        str | None,
+        typer.Option("--index-url", help="Optional PyPI-compatible index (TestPyPI/loopback)."),
+    ] = None,
+    sandbox_test: Annotated[
+        bool,
+        typer.Option(
+            "--sandbox-test",
+            help="Test-import wheel in an isolated sandbox before allowing pip install.",
+        ),
+    ] = False,
 ) -> None:
     """Inspect a package and install only a clean or explicitly reviewed wheel."""
     try:
-        with stage_and_check(pkg_spec, lock) as plan:
+        with stage_and_check(pkg_spec, lock, index_url=index_url) as plan:
             typer.echo(f"Staged {plan.package_id} sha256-{plan.digest}")
             typer.echo(f"install_scripts_detected: {json.dumps(plan.scripts)}")
             typer.echo(format_diff_text(plan.report))
@@ -135,6 +153,13 @@ def install(
                     raise typer.Exit(2)
                 return
             approved = plan.needs_review and _confirm_install(plan)
+            if plan.needs_review and not approved:
+                typer.echo("Installation paused: unapproved permissions.", err=True)
+                raise typer.Exit(2)
+            if sandbox_test:
+                typer.echo(f"Running isolated sandbox test for {plan.package_id}...")
+                sandbox_test_wheel(plan)
+                typer.echo(f"Sandbox test passed for {plan.package_id}.")
             code = promote_staged(plan, approved=approved)
             if code == 2:
                 typer.echo("Installation paused: unapproved permissions.", err=True)
@@ -143,6 +168,9 @@ def install(
             typer.echo(f"Installed {plan.package_id} without dependencies.")
     except typer.Exit:
         raise
+    except SandboxTestError as exc:
+        typer.echo(f"capguard install: {exc}", err=True)
+        raise typer.Exit(2) from exc
     except InstallError as exc:
         typer.echo(f"capguard install: {exc}", err=True)
         raise typer.Exit(1) from exc
