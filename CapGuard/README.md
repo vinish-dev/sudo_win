@@ -1,22 +1,157 @@
 # CapGuard — Per-Dependency Capability Firewall
 
-## Phase 7 remote inspection
+CapGuard inspects a Python package before you decide whether to trust it. One
+Docker worker downloads the package from PyPI. A separate worker without external
+network access checks its code, installs it and tests what happens when it loads.
+The terminal displays the findings and a verdict. Even `capguard install` leaves
+the candidate out of your local Python environment.
 
-On the configured Windows inspection host, start Docker Desktop and run
-`capguard server start` in one terminal. Run `capguard inspect six==1.17.0 --fresh`
-in another to see live inspection logs in the first. Press Ctrl+C to shut down.
-For detached operation use `capguard server start --background` and
-`capguard server stop`. See the
-[server setup guide](docs/REMOTE_INSPECTION.md) for the saved policy and token.
+## Phase 7 setup
 
-The `capguard` command now sends a package name and optional version to a separately
-deployed controller over an SSH tunnel. The controller returns a structured report.
-Even `capguard install` uses a disposable worker. It cannot install into your local
-environment. Reinstall the CLI after switching from Phase 6 to refresh its entry points.
+Choose the setup that matches your environment.
 
-See [Remote inspection setup and limits](docs/REMOTE_INSPECTION.md) before running
-`capguard doctor` or `capguard inspect sampleproject --quick`. A remote host is required
-for physical separation. The controller and workers run on that host.
+- **One Windows laptop:** Follow the steps below to run the server and client
+  on the same computer. Docker isolates the inspection, but the package still
+  reaches this machine.
+- **Separate server:** Follow the [Linux server and SSH client guide](docs/REMOTE_INSPECTION.md#prepare-the-remote-service)
+  to keep candidate packages off the client computer. Only the server needs Docker.
+- **Already configured:** Skip to [Run an inspection](#run-an-inspection).
+
+### 1. Check prerequisites and open the project
+
+Install Git, Python 3.11 or newer with the Windows Python launcher, and Docker
+Desktop. Start Docker Desktop in Linux container mode. In PowerShell, check
+that Python reports at least 3.11 and Docker reports `linux`.
+
+```powershell
+py -3 --version
+docker info --format '{{.OSType}}'
+```
+
+For a fresh checkout, run the following commands from the directory where you
+want to keep the repository. If you already have Phase 7, open the existing
+`CapGuard` directory containing `pyproject.toml` and skip cloning.
+
+```powershell
+git clone --branch feat/phase-7 https://github.com/vinish-dev/sudo_win.git
+Set-Location .\sudo_win\CapGuard
+```
+
+### 2. Install CapGuard and build the worker image
+
+Run the remaining setup steps in the same PowerShell window. These commands
+use the virtual environment's Python directly, so you do not need to activate
+it or change PowerShell's execution policy.
+
+```powershell
+$server = Join-Path $HOME 'CapGuardServer'
+$python = Join-Path $server 'venv\Scripts\python.exe'
+if (!(Test-Path $python)) { py -3 -m venv "$server\venv" }
+& $python -m pip install -e .
+docker build -f deployment/inspection.Dockerfile -t capguard-inspection:1 .
+```
+
+If either installation fails, resolve the error before continuing. The editable
+installation uses this checkout, so keep it in place. Rebuild the image after
+changing worker code.
+
+### 3. Create the policy and save a private token
+
+The policy records which permissions packages already have. For a first demo,
+an empty policy treats every package as new. The following commands keep an
+existing policy and token intact. Windows encrypts the token for your user
+account. Use that same account to run the server and client.
+
+```powershell
+$policy = Join-Path $HOME 'capguard-server-lock.json'
+if (!(Test-Path $policy)) {
+    @'
+from pathlib import Path
+from capguard.policy import serialize_lockfile
+from capguard.scan_lock import build_lockfile
+
+path = Path.home() / "capguard-server-lock.json"
+with path.open("x", encoding="utf-8") as output:
+    output.write(serialize_lockfile(build_lockfile(path.parent, {})))
+'@ | & $python -
+}
+
+$tokenFile = Join-Path $server 'token.dpapi'
+if (!(Test-Path $tokenFile)) {
+    $secret = & $python -c "import secrets; print(secrets.token_hex(32))"
+    if ($LASTEXITCODE -ne 0 -or $secret.Length -ne 64) { throw 'Token generation failed' }
+    ConvertTo-SecureString $secret -AsPlainText -Force |
+        ConvertFrom-SecureString | Set-Content -LiteralPath $tokenFile
+    Remove-Variable secret
+}
+```
+
+Keep the token out of version control. If you previously set `CAPGUARD_TOKEN`
+or `CAPGUARD_POLICY`, those environment variables override the saved defaults.
+
+### 4. Make the command available
+
+If `capguard --help` already lists `server` and `inspect`, you can skip this step.
+Otherwise, run this line in **each** PowerShell terminal you use for the demo.
+
+```powershell
+Set-Alias -Name capguard -Value "$HOME\CapGuardServer\venv\Scripts\capguard.exe"
+capguard --help
+```
+
+The alias lasts for the current terminal. For a permanent shortcut, copy only
+`capguard.exe` from the directory above into a personal directory already on
+your PATH, such as `$HOME\.local\bin`. Check `Get-Command capguard` in a new
+terminal to verify which launcher Windows uses.
+
+## Run an inspection
+
+Start Docker Desktop. In **Terminal 1**, start the server and leave it open.
+
+```powershell
+capguard server start
+```
+
+Wait for the server to report that it is listening on `127.0.0.1:7790`.
+In **Terminal 2**, run a fresh inspection, then repeat it to see a cache hit.
+
+```powershell
+capguard doctor
+capguard inspect six==1.17.0 --fresh
+capguard inspect six==1.17.0
+capguard ui
+```
+
+Terminal 1 shows worker assignments, inspection stages and cleanup. Terminal 2
+shows the verdict. With an empty policy, `six==1.17.0` can return
+**REVIEW REQUIRED** for dynamic code. This asks you to review the capability
+before trusting the package. It does not establish that the package is malicious.
+`capguard ui` shows recent results in the terminal.
+
+| Verdict | Meaning | Exit code |
+| --- | --- | --- |
+| PASSED | The selected checks found nothing requiring review. | 0 |
+| REVIEW REQUIRED | Review the reported capabilities or activity. | 2 |
+| BLOCKED | The sandbox stopped a prohibited action during import. | 2 |
+| INCONCLUSIVE | The inspection could not finish. | 1 |
+
+For a code-only check, use `capguard inspect requests --quick`. Standard mode
+installs only the selected wheel. If the package needs other dependencies to
+load, the import test may be inconclusive. See [coverage and limits](docs/REMOTE_INSPECTION.md#coverage-and-verification).
+
+Press **Ctrl+C** in Terminal 1 to stop the server and clean up workers. For a
+single-terminal workflow, use background mode instead.
+
+```powershell
+capguard server start --background
+capguard server status
+capguard inspect six==1.17.0
+capguard server stop
+```
+
+If startup fails, check that Docker Desktop is running, then run
+`docker image inspect capguard-inspection:1` to verify the image exists.
+Background logs are in `$HOME\CapGuardServer\controller.log`.
 
 ## Phase 6 local workflows
 
@@ -60,7 +195,7 @@ Modern Python apps pull in dozens or hundreds of third-party packages, most of t
 
 ---
 
-## Quickstart
+## Phase 6 local quickstart
 
 Create an isolated virtual environment (recommended so system Python stays untouched) and install CapGuard:
 

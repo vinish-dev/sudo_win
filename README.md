@@ -14,6 +14,8 @@
 
 </div>
 
+**[CapGuard setup and first inspection](CapGuard/README.md#phase-7-setup)** · [Remote server and client guide](CapGuard/docs/REMOTE_INSPECTION.md)
+
 ---
 
 ## About ORBIT ’26
