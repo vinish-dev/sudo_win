@@ -189,6 +189,7 @@ class InstallPlan:
     scripts: list[str]
     report: DiffReport
     temporary: tempfile.TemporaryDirectory
+    findings: tuple[str, ...] = ()
 
     @property
     def needs_review(self) -> bool:
@@ -201,7 +202,18 @@ class InstallPlan:
         self.temporary.cleanup()
 
 
-def stage_and_check(pkg_spec: str, lock_path: Path) -> InstallPlan:
+def _scan_and_hash(root: Path, archive: Path, parallel: bool) -> tuple[CandidateCapabilities, str]:
+    if not parallel:
+        return scan_package(root), _digest(archive)
+    # The isolated worker overlaps independent source scanning and artifact hashing.
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        digest = executor.submit(_digest, archive)
+        return scan_package(root), digest.result()
+
+
+def stage_and_check(pkg_spec: str, lock_path: Path, *, parallel: bool = False) -> InstallPlan:
     baseline = parse_lockfile(lock_path.read_text(encoding="utf-8"))
     if baseline.ecosystem != "python":
         raise InstallError("Expected a Python lockfile")
@@ -220,8 +232,7 @@ def stage_and_check(pkg_spec: str, lock_path: Path) -> InstallPlan:
             ):
                 raise InstallError("Registry package identity mismatch")
         package_id = f"{name}@{version}"
-        digest = _digest(archive)
-        caps = scan_package(root)
+        caps, digest = _scan_and_hash(root, archive, parallel)
         for path in root.rglob("*"):
             if not path.is_file():
                 continue
@@ -260,8 +271,15 @@ def stage_and_check(pkg_spec: str, lock_path: Path) -> InstallPlan:
                     key
                 ]
         report = diff_policies(baseline, candidate)
+        signals = {
+            "fs_read": caps.fs_read, "fs_write": caps.fs_write,
+            "env_read": caps.env_read_keys, "network_connect": caps.network_enabled,
+            "subprocess_exec": caps.subprocess_enabled, "dynamic_code": caps.dynamic_code_flags,
+            "install_script": caps.install_scripts_detected,
+        }
         return InstallPlan(
-            package_id, archive, digest, sorted(caps.install_scripts_detected), report, temp
+            package_id, archive, digest, sorted(caps.install_scripts_detected), report, temp,
+            tuple(key for key, value in signals.items() if value),
         )
     except BaseException:
         temp.cleanup()

@@ -3,7 +3,7 @@ set -euo pipefail
 
 # CapGuard — 90-Second Live Stage Demo (Zero External Network Dependencies)
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CAPGUARD_BIN="${CAPGUARD_BIN:-capguard}"
+CAPGUARD_BIN="${CAPGUARD_BIN:-capguard-local}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
 BOLD="\033[1m"

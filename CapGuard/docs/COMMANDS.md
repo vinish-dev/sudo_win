@@ -1,6 +1,9 @@
 # CapGuard CLI Command Guide
 
-> **Note:** If you installed CapGuard into a project-local `.venv`, prefix commands with `.\.venv\Scripts\capguard.exe` (Windows) or `.venv/bin/capguard` (Linux/macOS), or activate the virtual environment first.
+[Phase 7 remote CLI and controller setup](REMOTE_INSPECTION.md) covers the default
+`capguard` command. The examples below use the separate Phase 6 local CLI.
+
+> **Note:** If you installed CapGuard into a project-local `.venv`, prefix commands with `.\.venv\Scripts\capguard-local.exe` (Windows) or `.venv/bin/capguard-local` (Linux/macOS), or activate the virtual environment first.
 
 ---
 
@@ -8,28 +11,28 @@
 
 | Command | Purpose | Exit Codes |
 | :--- | :--- | :--- |
-| `capguard doctor` | Inspect OS, CPU arch, Python, active LSMs, and Landlock ABI | `0` |
-| `capguard scan` | Statically scan dependencies and write `capguard-lock.json` | `0` |
-| `capguard diff` | Compare current dependencies against `capguard-lock.json` | `0` clean, `1` bad lockfile, `2` blocking jump |
-| `capguard install <pkg>` | Stage package (scripts off), scan & diff before wheel install | `0` ok/inspected, `1` error, `2` needs review |
-| `capguard approve <pkg@ver>` | Grant one scoped permission (no `*`/`/` wildcards) | `0` granted, `1` rejected |
-| `capguard run -- <cmd>` | Run target app under `watchdog/` and Linux Landlock | child exit code, `1` bad lockfile, `3` `--strict-os` |
-| `capguard ui` | Launch hardened `127.0.0.1` local dashboard + token URL | `0`, `1` non-loopback host |
+| `capguard-local doctor` | Inspect OS, CPU arch, Python, active LSMs, and Landlock ABI | `0` |
+| `capguard-local scan` | Statically scan dependencies and write `capguard-lock.json` | `0` |
+| `capguard-local diff` | Compare current dependencies against `capguard-lock.json` | `0` clean, `1` bad lockfile, `2` blocking jump |
+| `capguard-local install <pkg>` | Stage package (scripts off), scan & diff before wheel install | `0` ok/inspected, `1` error, `2` needs review |
+| `capguard-local approve <pkg@ver>` | Grant one scoped permission (no `*`/`/` wildcards) | `0` granted, `1` rejected |
+| `capguard-local run -- <cmd>` | Run target app under `watchdog/` and Linux Landlock | child exit code, `1` bad lockfile, `3` `--strict-os` |
+| `capguard-local ui` | Launch hardened `127.0.0.1` local dashboard + token URL | `0`, `1` non-loopback host |
 
 ---
 
 ## Commands & Examples
 
-### `capguard doctor`
+### `capguard-local doctor`
 Reports host OS, CPU architecture, Python version, `/sys/kernel/security/lsm` (on Linux), and live Landlock ABI version (or `unavailable` on Windows/macOS).
 
 ```bash
-capguard doctor
+capguard-local doctor
 ```
 
 ---
 
-### `capguard scan`
+### `capguard-local scan`
 Statically parses installed Python packages via `ast` (never executes package code) and writes a deterministic `capguard-lock.json`.
 
 **Options:**
@@ -38,12 +41,12 @@ Statically parses installed Python packages via `ast` (never executes package co
 * `--site-packages PATH` — Optional custom `site-packages` directory
 
 ```bash
-capguard scan --path . --output capguard-lock.json
+capguard-local scan --path . --output capguard-lock.json
 ```
 
 ---
 
-### `capguard diff`
+### `capguard-local diff`
 Compares the current environment against `capguard-lock.json` and flags `LOW`/`MEDIUM`/`HIGH`/`CRITICAL` permission jumps.
 
 **Options:**
@@ -53,26 +56,26 @@ Compares the current environment against `capguard-lock.json` and flags `LOW`/`M
 * `--site-packages PATH` — Optional custom `site-packages` directory
 
 ```bash
-capguard diff --lock capguard-lock.json
-capguard diff --lock capguard-lock.json --json
+capguard-local diff --lock capguard-lock.json
+capguard-local diff --lock capguard-lock.json --json
 ```
 
 ---
 
-### `capguard install <pkg_spec>`
+### `capguard-local install <pkg_spec>`
 Downloads or reads a local `.whl`/`.tar.gz`/`.zip` into an isolated temp directory with install scripts disabled, validates archive paths against zip-slip/symlinks, scans & diffs against `capguard-lock.json`, and installs only reviewed wheels (`--no-deps --no-index`).
 
 **Options:**
 * `--lock PATH` — Existing lockfile path (default: `capguard-lock.json`)
 
 ```bash
-capguard install ./dist/my_pkg-1.0.0-py3-none-any.whl --lock capguard-lock.json
-capguard install requests==2.32.3 --lock capguard-lock.json
+capguard-local install ./dist/my_pkg-1.0.0-py3-none-any.whl --lock capguard-lock.json
+capguard-local install requests==2.32.3 --lock capguard-lock.json
 ```
 
 ---
 
-### `capguard approve <package_id>`
+### `capguard-local approve <package_id>`
 Grants a single scoped permission to an exact `name@version`. Rejects wildcards (`*`, `**`, `/`, `0.0.0.0`, `all`) and requires `--confirm-critical` for `CRITICAL` targets.
 
 **Options (specify exactly one action):**
@@ -86,12 +89,12 @@ Grants a single scoped permission to an exact `name@version`. Rejects wildcards 
 * `--lock PATH` — Lockfile path (default: `capguard-lock.json`)
 
 ```bash
-capguard approve python-dotenv@1.2.4 --fs-read ./.env --confirm-critical --reason "Startup config"
+capguard-local approve python-dotenv@1.2.4 --fs-read ./.env --confirm-critical --reason "Startup config"
 ```
 
 ---
 
-### `capguard run [OPTIONS] -- <cmd...>`
+### `capguard-local run [OPTIONS] -- <cmd...>`
 Runs a target command with `watchdog/` (`sys.addaudithook`) and Linux Landlock (on Linux/WSL2) enforced before user or dependency code loads.
 
 **Options:**
@@ -104,14 +107,14 @@ Runs a target command with `watchdog/` (`sys.addaudithook`) and Linux Landlock (
 * `--path PATH` — Workspace root directory (default: `.`)
 
 ```bash
-capguard run --enforce -- python app.py
-capguard run --enforce --strict-os -- python app.py
-capguard run --learn --log .capguard/events.jsonl -- python app.py
+capguard-local run --enforce -- python app.py
+capguard-local run --enforce --strict-os -- python app.py
+capguard-local run --learn --log .capguard/events.jsonl -- python app.py
 ```
 
 ---
 
-### `capguard ui`
+### `capguard-local ui`
 Starts the hardened `127.0.0.1` FastAPI + dashboard server and prints a one-time `http://127.0.0.1:<port>/?token=...` URL.
 
 **Options:**
@@ -122,5 +125,5 @@ Starts the hardened `127.0.0.1` FastAPI + dashboard server and prints a one-time
 * `--log PATH` — JSONL event log path (default: `.capguard/events.jsonl`)
 
 ```bash
-capguard ui --port 7700
+capguard-local ui --port 7700
 ```

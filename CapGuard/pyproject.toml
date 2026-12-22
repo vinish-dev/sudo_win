@@ -25,7 +25,9 @@ dev = [
 ]
 
 [project.scripts]
-capguard = "capguard.cli:app"
+capguard = "capguard.remote.client:main"
+capguard-local = "capguard.cli:app"
+capguard-controller = "capguard.remote.service:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
