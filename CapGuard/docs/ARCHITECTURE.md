@@ -1,7 +1,8 @@
 # CapGuard — System Architecture Specification
 
-> **Document Purpose:** Implementation-ready technical architecture for human engineers and AI coding agents (`agy` / Antigravity). Every module boundary, privilege transition, attribution rule, and failure mode is specified deterministically.
-> **Primary MVP Target:** Python-first (`3.11+`), with Node.js (`22+`) compatibility interfaces defined where applicable. Unfinalized implementation choices are explicitly marked **TBD** with a recommended default.
+> **Document Purpose:** Implementation-ready technical architecture for CapGuard.
+> **Primary MVP Target:** Python-first (`3.11+`), with Node.js (`22+`) compatibility interfaces defined where applicable.
+> **CLI Entry Points (`pyproject.toml`):** `capguard` invokes the Phase 7 remote inspection client (`remote/client.py`); `capguard-local` invokes the Phase 1–6 local CLI (`cli.py`); `capguard-controller` runs the remote inspection service (`remote/service.py`).
 
 ---
 
@@ -11,7 +12,7 @@
 
 ```text
 ====================================================================================
-  1. BUILD / INSTALL TIME (CLI: capguard scan | install | diff)
+  1. BUILD / INSTALL TIME (CLI: capguard-local scan | install | diff)
 ====================================================================================
   [Developer / CI]
          │
@@ -30,9 +31,9 @@
                                                 [capguard-lock.json]
 
 ====================================================================================
-  2. RUNTIME (CLI: capguard run [--learn|--warn|--enforce] [--strict-os] -- <cmd>)
+  2. RUNTIME (CLI: capguard-local run [--learn|--warn|--enforce] [--strict-os] -- <cmd>)
 ====================================================================================
-  [capguard CLI Parent]
+  [capguard-local CLI Parent]
          │
          ├── 1. Load & validate [capguard-lock.json] via policy/
          ├── 2. Open append-only IPC pipe / pre-opened FD to store/
@@ -60,7 +61,7 @@
                                                   └─────────▲──────────┘
                                                             │ read-only query
 ====================================================================================
-  3. INSPECTION TIME (CLI: capguard ui -> http://127.0.0.1:7700)
+  3. INSPECTION TIME (CLI: capguard-local ui -> http://127.0.0.1:7700)
 ====================================================================================
   [Local Browser] ◄── 127.0.0.1 + Session Token ──► ┌──────────────────┐
                                                     │       ui/        │
@@ -84,6 +85,23 @@ Every directory below is a strict boundary. Cross-module imports outside the dec
 | **`sandbox/`** | Runtime OS/kernel capability & Landlock ABI probe, process-wide ruleset builder (union of allowed capabilities), and syscall enforcer (`PR_SET_NO_NEW_PRIVS` + `landlock_restrict_self`). | `probe_os_capabilities() -> SandboxCapabilities`<br>`build_process_ceiling(policy: PolicySet, workspace: Path) -> LandlockSpec`<br>`apply_sandbox(spec: LandlockSpec, strict_os: bool) -> SandboxPosture` | `policy/` (read-only), OS syscalls / Rust helper | `scanner/`, `installer/`, `watchdog/`, `ui/` |
 | **`store/`** | Append-only event log writer and read/query layer for runtime blocks, warnings, learned candidates, and posture banners. | `open_writer(log_path: Path) -> EventEmitter` (returns pre-opened FD/pipe wrapper)<br>`query_events(filters: EventFilter) -> list[AlertEvent]` | Stdlib (`json`, `os`, `sqlite3`) | `scanner/`, `installer/`, `policy/`, `watchdog/`, `sandbox/`, `ui/` |
 | **`ui/`** | Local FastAPI backend + React frontend bound strictly to `127.0.0.1` for inspecting packages, reviewing permission diffs, streaming live alerts, and applying token-authenticated scoped approvals. | HTTP API on `127.0.0.1:<port>` (`GET /api/packages`, `GET /api/diffs`, `GET /api/alerts`, `POST /api/approve`) | `policy/`, `store/`, `sandbox/` (`probe_os_capabilities` only) | `scanner/`, `installer/`, `watchdog/` |
+| **`remote/`** | Phase 7 remote inspection client (`client.py`), HTTP/SSE controller (`service.py`), engine (`engine.py`), Docker container pool (`containers.py`), and disposable worker (`worker.py`, `observe.py`). | `capguard` (`client:main`), `capguard-controller` (`service:main`) over `127.0.0.1:7790` (SSE + Bearer token) | `installer/staging.py`, `policy/`, `scan_lock.py` | `watchdog/`, `sandbox/`, `ui/` |
+
+### 1.3 Phase 7 Remote Inspection Flow (`remote/` + `deployment/inspection.Dockerfile`)
+
+```text
+  [capguard CLI (client.py)]
+         │  HTTPS/HTTP + Bearer token (127.0.0.1:7790, SSE progress stream)
+         ▼
+  [capguard-controller (service.py / engine.py)]
+         ├──► [Docker Worker: registry]  (--network bridge, --read-only, non-root 65532:65532)
+         │      Fetches wheel metadata/bytes from pypi.org & files.pythonhosted.org; verifies SHA-256
+         │
+         └──► [Docker Worker: offline]   (--network none, --read-only, --cap-drop=ALL, non-root 65532:65532)
+                1. Runs stage_and_check() (static AST scan + diff against policy lockfile)
+                2. Installs wheel with --no-index --no-deps --only-binary=:all: into /tmp/site
+                3. Probes module import/reload under observe.py and emits typed Report verdict
+```
 
 > **Implementation Choice (TBD):**
 > * **CLI Language:** **TBD** — *Recommended default:* Python (`typer` or `click`) for v1 MVP so CLI, AST scanner, and Python watchdog share one codebase.

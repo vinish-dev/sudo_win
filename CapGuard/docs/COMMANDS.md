@@ -1,13 +1,31 @@
 # CapGuard CLI Command Guide
 
-[Phase 7 remote CLI and controller setup](REMOTE_INSPECTION.md) covers the default
-`capguard` command. The examples below use the separate Phase 6 local CLI.
+CapGuard provides two CLIs in [pyproject.toml](../pyproject.toml):
+* **`capguard`** (`capguard.remote.client:main`) — Phase 7 remote inspection client (talks to `capguard-controller` on `127.0.0.1:7790`). See [REMOTE_INSPECTION.md](REMOTE_INSPECTION.md) for full setup and server details.
+* **`capguard-local`** (`capguard.cli:app`) — Phase 1–6 local CLI for scanning, installing, approving, and running apps directly in your local environment.
 
-> **Note:** If you installed CapGuard into a project-local `.venv`, prefix commands with `.\.venv\Scripts\capguard-local.exe` (Windows) or `.venv/bin/capguard-local` (Linux/macOS), or activate the virtual environment first.
+> **Note:** If you installed CapGuard into a project-local `.venv`, prefix commands with `.\.venv\Scripts\<cmd>.exe` (Windows) or `.venv/bin/<cmd>` (Linux/macOS), or activate the virtual environment first.
 
 ---
 
-## Quick Reference
+## Remote CLI Quick Reference (`capguard`)
+
+| Command | Purpose | Exit Codes |
+| :--- | :--- | :--- |
+| `capguard server start [--background]` | Start the local controller (foreground or detached) | `0` ok, `1` error |
+| `capguard server status` / `stop` | Check controller PID/idle workers or stop it | `0` ok, `1` error |
+| `capguard doctor [--json]` | Test remote worker availability | `0` healthy, `1` error |
+| `capguard inspect <pkg> [--quick\|--deep] [--fresh] [--json]` | Inspect a PyPI package in disposable Docker workers | `0` passed, `1` inconclusive/error, `2` review/blocked |
+| `capguard scan <pkg> [--fresh] [--json]` | Static capabilities check in the remote worker | `0` passed, `1` error, `2` review |
+| `capguard diff <pkg> [--fresh] [--json]` | Static diff against the remote lockfile | `0` passed, `1` error, `2` review |
+| `capguard install <pkg> [--deep] [--fresh] [--json]` | Install and import-probe in a disposable remote worker only | `0` passed, `1` error, `2` review/blocked |
+| `capguard run <pkg> [--deep] [--fresh] [--json]` | Run the remote import probe (never a local command) | `0` passed, `1` error, `2` review/blocked |
+| `capguard approve <pkg> <action> <target> [--confirm-critical] [--json]` | Grant a scoped capability in the remote policy | `0` ok, `1` error |
+| `capguard ui [--json]` | Show recent remote inspection reports in the terminal | `0` ok, `1` error |
+
+---
+
+## Local CLI Quick Reference (`capguard-local`)
 
 | Command | Purpose | Exit Codes |
 | :--- | :--- | :--- |

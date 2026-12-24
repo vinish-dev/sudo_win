@@ -274,7 +274,7 @@ The script runs `capguard-local doctor`, boots the benign FastAPI demo app (`200
 
 ### Running Tests
 ```bash
-ruff check src tests
+ruff check src tests demo
 pytest -v
 ```
 
@@ -307,8 +307,12 @@ docker run --rm --security-opt seccomp=unconfined -v "${PWD}:/src_ro:ro" python:
 
 ```text
 CapGuard/
+├── deployment/
+│   ├── inspection.Dockerfile              # Non-root Python 3.13 worker image for remote inspection
+│   └── inspection.Dockerfile.dockerignore
 ├── src/capguard/
-│   ├── cli.py           # Typer CLI (doctor, scan, diff, install, approve, run, ui)
+│   ├── cli.py           # Local Typer CLI (`capguard-local`: doctor, scan, diff, install, approve, run, ui)
+│   ├── remote/          # Remote inspection CLI (`capguard`), controller (`capguard-controller`), & Docker workers
 │   ├── scanner/         # Static Python AST & environment dependency scanners
 │   ├── installer/       # Script-disabled archive staging & wheel promotion
 │   ├── policy/          # Schema validation, risk tiers, differ, scoped approver
@@ -317,8 +321,10 @@ CapGuard/
 │   ├── store/           # Append-only JSONL audit event writer & reader
 │   └── ui/              # Hardened 127.0.0.1 FastAPI backend + 3-view dashboard
 ├── tests/
-│   ├── unit/            # Schema, scanner, differ, approver, probe & UI security tests
+│   ├── unit/            # Schema, scanner, differ, approver, probe, remote & UI security tests
 │   └── attacks/         # Benign app, ATK-01..06, NEG-01..09 & Landlock bypass tests
-├── demo/run_demo.sh     # 90-second end-to-end stage demo
-└── docs/                # Architecture, threat model, schema, policy & command guide
+├── demo/
+│   ├── run_demo.sh                    # 90-second end-to-end stage demo
+│   └── demo_install_network_block.py  # Standalone install-time network block demo
+└── docs/                # Architecture, remote inspection, threat model, schema, policy & command guide
 ```
